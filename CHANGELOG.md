@@ -1,5 +1,9 @@
 # Wayfinder changelog
 
+## v0.8.3
+
+- Fixed the thin bright horizontal lines across the moving background: the strips of light were drawn overlapping by a pixel, so every strip edge showed. They now meet exactly and fade smoothly
+
 ## v0.8.2
 
 - Rows that scroll sideways (chips, filters, tabs) now fade at the edge where there is more, show a small arrow you can tap, and nudge once when first shown, so it is clear there is more to scroll to
