@@ -1,5 +1,9 @@
 # Wayfinder changelog
 
+## v0.8.4
+
+- Swiping through videos uses much less memory: only the video on screen is loaded and the ones beside it show a still picture
+
 ## v0.8.3
 
 - Fixed the thin bright horizontal lines across the moving background: the strips of light were drawn overlapping by a pixel, so every strip edge showed. They now meet exactly and fade smoothly
