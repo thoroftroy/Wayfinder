@@ -235,6 +235,8 @@ private fun Home(refresh: Int, onOpen: (File) -> Unit, onCategory: (String) -> U
     var volumes by remember { mutableStateOf<List<Volume>>(emptyList()) }
     LaunchedEffect(refresh, mounts) { volumes = withContext(Dispatchers.IO) { Storage.volumes(context) } }
     val prefs = remember { context.prefs("wayfinder") }
+    var cleaning by rememberSaveable { mutableStateOf(false) }
+    if (cleaning) { FreeUpSpace(ABOUT, onOpen = { f -> openFile(context, f) {} }, onClose = { cleaning = false }); return }
     var showRecent by remember { mutableStateOf(prefs.getBoolean("showRecent", true)) }
     var bookmarks by remember(refresh) { mutableStateOf(Bookmarks.all(context)) }
     // Recent files, like Files by Google: whatever changed in the last two weeks, newest first (photos and videos live in Memories).
@@ -299,6 +301,8 @@ private fun Home(refresh: Int, onOpen: (File) -> Unit, onCategory: (String) -> U
                         AquaProgress(used, Modifier.fillMaxWidth(), if (used > .9f) p.danger else p.accent)
                     }
                 }
+                PanelDivider()
+                ListRow("Free up space", subtitle = "Find big files, duplicates, leftover installers and old downloads", icon = WonderIcons.DeleteSweep, tint = Color(0xFF2E9E44), chevron = true, onClick = { cleaning = true })
             }
             Panel(title = "Protected and shared") {
                 ListRow("Safe folder", subtitle = "Encrypted files behind a password of their own", icon = WonderIcons.Lock, tint = Color(0xFF8E44AD), chevron = true, onClick = { onTab("safe") }, help = "A private folder protected by Vault's encryption. Files inside are hidden from other apps.")

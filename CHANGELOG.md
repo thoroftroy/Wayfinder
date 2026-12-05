@@ -1,5 +1,9 @@
 # Wayfinder changelog
 
+## v0.9.0
+
+- **Free up space.** Home › Storage › Free up space finds what is filling your phone: files of 100 MB or more, duplicates (only files that are the same byte for byte, with the oldest copy kept by Select extra copies), installer files left after installing apps, and downloads untouched for 90 days. Tick what you want gone and move it to Trash, where you can still put it back for 30 days
+
 ## v0.8.4
 
 - Swiping through videos uses much less memory: only the video on screen is loaded and the ones beside it show a still picture

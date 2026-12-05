@@ -23,6 +23,7 @@ afterEvaluate {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     // SMB 2/3 client for network shares (Apache-2.0).
     implementation("com.hierynomus:smbj:0.13.0")
 }
