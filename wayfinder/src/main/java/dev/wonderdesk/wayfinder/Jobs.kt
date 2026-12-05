@@ -56,7 +56,9 @@ object Jobs {
         val j = Job(nextId++, label, work)
         all.add(j)
         all.removeAll { it.state in setOf("done", "failed", "cancelled") && all.indexOf(it) < all.size - 20 }
-        c.startForegroundService(Intent(c, JobService::class.java))
+        // A plain start from the visible app; startForegroundService closes the app if the main thread stalls before
+        // the notification is up. If Android refuses, the work still runs while Wayfinder is open.
+        runCatching { c.startService(Intent(c, JobService::class.java)) }
         if (worker?.isActive != true) worker = scope.launch { run(c.applicationContext) }
         return j
     }
@@ -116,7 +118,7 @@ class JobService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "cancel") { Jobs.all.firstOrNull { it.state == "running" }?.let { Jobs.cancel(it) }; return START_NOT_STICKY }
         val n = build()
-        if (Build.VERSION.SDK_INT >= 34) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(ID, n)
+        runCatching { if (Build.VERSION.SDK_INT >= 34) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(ID, n) }
         // Refresh the progress bar about twice a second while work runs.
         Thread { while (instance === this && Jobs.active.isNotEmpty()) { post(); Thread.sleep(500) } }.start()
         return START_NOT_STICKY

@@ -603,6 +603,7 @@ private fun NetBrowser(server: NetServer, onClose: () -> Unit) {
                 current == null -> LoadingPane("Opening this share", detail = "Asking the server for the folder list")
                 current.isEmpty() -> EmptyState("This folder is empty", "Copy files in Browse, then come here and tap Upload here.", icon = WonderIcons.FolderOpen)
                 else -> LazyColumn(Modifier.fillMaxSize(), state = rememberTabTopList(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp)) {
+                    item(key = "on-server") { OnComputerBadge(Modifier.padding(bottom = 8.dp), "On ${server.label}, not on this phone") }
                     val list = current
                     itemsIndexed(list, key = { _, e -> e.path }) { i, e ->
                         val sel = e.path in selected
@@ -792,6 +793,7 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
                 current == null -> LoadingPane("Reaching your computer", detail = "Asking it for this folder over Ripple")
                 current.isEmpty() -> EmptyState("This folder is empty", "Send files here with the upload button. They land on ${computer.name}.", icon = WonderIcons.FolderOpen)
                 else -> LazyColumn(Modifier.fillMaxSize(), state = rememberTabTopList(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp)) {
+                    item(key = "on-computer") { OnComputerBadge(Modifier.padding(bottom = 8.dp), "On ${computer.name}, not on this phone") }
                     itemsIndexed(current, key = { _, e -> e.id }) { i, e ->
                         val sel = e.id in selected
                         val kind = if (e.isDir) Kind.Folder else kindOf(e.name)

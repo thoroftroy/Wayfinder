@@ -1,5 +1,10 @@
 # Wayfinder changelog
 
+## v0.9.1
+
+- **Folders on a computer or server say so.** Browsing a computer through Ripple, or a network server, shows a bright "On (name), not on this phone" tag at the top of the list, the same tag Memories and Scribble use, so it's never mistaken for phone storage
+- Fixed a possible crash when a copy, move or network share started while the phone was busy: Android could close Wayfinder if the progress notification came up a moment late
+
 ## v0.9.0
 
 - **Free up space.** Home › Storage › Free up space finds what is filling your phone: files of 100 MB or more, duplicates (only files that are the same byte for byte, with the oldest copy kept by Select extra copies), installer files left after installing apps, and downloads untouched for 90 days. Tick what you want gone and move it to Trash, where you can still put it back for 30 days
