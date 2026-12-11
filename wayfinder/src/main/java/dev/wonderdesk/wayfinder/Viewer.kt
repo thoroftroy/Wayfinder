@@ -105,7 +105,7 @@ fun MediaViewer(req: Preview.Request, onClose: () -> Unit) {
                         runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_EDIT).setDataAndType(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", f), "image/*")
                             .setPackage("dev.wonderdesk.memories").addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) }
                     }
-                    if (!req.private && f != null) HudButton(WonderIcons.Share, "Share", c, 44.dp) { context.share(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", f), f.mime()) {} }
+                    if (!req.private && f != null) HudButton(WonderIcons.Share, "Share", c, 44.dp) { shareFiles(context, listOf(f)) {} }
                 }
             }
         }

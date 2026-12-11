@@ -1,5 +1,11 @@
 # Wayfinder changelog
 
+## v0.9.2
+
+- **Recent files open.** Tapping a recent file on Home opens it in its app (a note in Scribble, a PDF in Pages and so on) instead of showing an empty folder
+- **Share works.** Sharing one file sends it with its real type, so apps that only take single files (chat apps, mail) show up and can read it; several files are shared together typed by what they have in common
+- **Previews everywhere.** Free up space, Recent files and the file picker show the actual picture or a frame of the video (with a play badge) instead of a generic icon
+
 ## v0.9.1
 
 - **Folders on a computer or server say so.** Browsing a computer through Ripple, or a network server, shows a bright "On (name), not on this phone" tag at the top of the list, the same tag Memories and Scribble use, so it's never mistaken for phone storage

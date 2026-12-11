@@ -335,7 +335,7 @@ private fun Home(refresh: Int, onOpen: (File) -> Unit, onCategory: (String) -> U
             }
             if (showRecent && recent.isNotEmpty()) Panel(title = "Recent files") {
                 recent.take(6).forEachIndexed { i, f -> if (i > 0) PanelDivider()
-                    ListRow(f.name, subtitle = (f.parentFile?.takeIf { it.path != Storage.primary.path }?.name ?: "Internal storage") + " · " + formatBytes(f.length()) + " · " + relativeTime(f.lastModified()), icon = WonderIcons.InsertDriveFile, tint = Color(0xFF4A90E2), onClick = { onOpen(f) }) }
+                    ListRow(f.name, subtitle = (f.parentFile?.takeIf { it.path != Storage.primary.path }?.name ?: "Internal storage") + " · " + formatBytes(f.length()) + " · " + relativeTime(f.lastModified()), leading = { FileIcon(f, 40.dp) }, onClick = { if (f.isDirectory) onOpen(f) else openFile(context, f) {} }) }
             }
             if (bookmarks.isNotEmpty()) Panel(title = "Bookmarks") {
                 bookmarks.forEachIndexed { i, b ->
@@ -392,15 +392,26 @@ private fun thumbnail(f: File, k: Kind, modified: Long): ImageBitmap? {
 @Composable
 fun EntryIcon(e: Entry, size: androidx.compose.ui.unit.Dp = 40.dp) {
     val t = if (e.kind == Kind.Image || e.kind == Kind.Video || e.kind == Kind.Apk) thumbnail(e.file, e.kind, e.modified) else null
-    if (t != null) Image(t, null, Modifier.size(size).clip(RoundedCornerShape(size * .18f)), contentScale = ContentScale.Crop)
+    if (t != null) ThumbImage(t, e.kind == Kind.Video, size)
     else { val (icon, tint) = kindIcon(e.kind); IconTile(icon, tint, size) }
 }
 
 @Composable
 fun FileIcon(f: File, size: androidx.compose.ui.unit.Dp = 40.dp) {
     val t = thumbnail(f)
-    if (t != null) Image(t, null, Modifier.size(size).clip(RoundedCornerShape(size * .18f)), contentScale = ContentScale.Crop)
+    if (t != null) ThumbImage(t, f.kind() == Kind.Video, size)
     else { val (icon, tint) = kindIcon(f.kind()); IconTile(icon, tint, size) }
+}
+
+/** A picture preview; videos get a small play badge so they read as videos at a glance. */
+@Composable
+private fun ThumbImage(t: ImageBitmap, video: Boolean, size: androidx.compose.ui.unit.Dp) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(size * .18f)), contentAlignment = Alignment.Center) {
+        Image(t, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        if (video) Box(Modifier.size(size * .42f).clip(androidx.compose.foundation.shape.CircleShape).background(Color.Black.copy(alpha = .55f)), contentAlignment = Alignment.Center) {
+            Icon(WonderIcons.PlayArrow, null, Modifier.size(size * .3f), tint = Color.White)
+        }
+    }
 }
 
 private enum class SortBy(val label: String) { Name("Name"), Date("Date"), Size("Size"), Type("Type") }
@@ -495,9 +506,8 @@ private fun Browser(dir: File, category: String?, refresh: Int, focusName: Strin
                 ToolbarButton(WonderIcons.ContentCut, "Move", { clip = Clip(selection, true); selected = emptySet(); toastRef.value("Go to a folder and tap Paste") })
                 ToolbarButton(WonderIcons.Delete, "Delete", { dialog = "delete" })
                 ToolbarButton(WonderIcons.Share, "Share", {
-                    val uris = ArrayList(selection.filter { it.isFile }.map { FileProvider.getUriForFile(context, "${context.packageName}.files", it) })
-                    if (uris.isEmpty()) toastRef.value("Pick files to share, not folders") else context.launchSafely(Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
-                        .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share")) {}
+                    val chosen = selection.filter { it.isFile }
+                    if (chosen.isEmpty()) toastRef.value("Pick files to share, not folders") else shareFiles(context, chosen) { toastRef.value(it) }
                 })
             } else {
                 ToolbarButton(WonderIcons.Search, "Search", { searching = !searching; if (!searching) query = "" })
@@ -657,6 +667,21 @@ private fun PropertiesDialog(files: List<File>, onDismiss: () -> Unit) {
             }
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } })
+}
+
+/** Shares one or more files: a single file goes out as a plain share with its real type (many apps only accept that), several as one
+ *  multi-file share typed by what they have in common. The files ride in ClipData too, so the receiving app is allowed to read them. */
+fun shareFiles(context: Context, files: List<File>, report: (String) -> Unit) {
+    val uris = files.map { FileProvider.getUriForFile(context, "${context.packageName}.files", it) }
+    val mimes = files.map { it.mime() }.distinct()
+    val type = when { mimes.size == 1 -> mimes[0]; mimes.map { it.substringBefore('/') }.distinct().size == 1 -> mimes[0].substringBefore('/') + "/*"; else -> "*/*" }
+    val clip = android.content.ClipData.newRawUri(files[0].name, uris[0]).apply { uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) } }
+    val send = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+               else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+    send.setType(type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).clipData = clip
+    val chooser = Intent.createChooser(send, if (files.size == 1) "Share ${files[0].name}" else "Share ${files.size} files")
+    chooser.clipData = clip; chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.launchSafely(chooser, report)
 }
 
 /** Opens a file in the best app: Wonderdesk apps first for their file types, otherwise Android's chooser. */

@@ -127,9 +127,8 @@ fun FreeUpSpace(about: String, onOpen: (File) -> Unit, onClose: () -> Unit) {
                     if (nothing) EmptyState("Nothing to clear", "No big files, duplicates, leftover installers or old downloads were found.", icon = WonderIcons.CheckCircle)
                     @Composable fun FileRow(file: File, note: String? = null) {
                         val on = file in chosen
-                        val (icon, tint) = kindIcon(file.kind())
                         ListRow(file.name, subtitle = listOfNotNull(formatBytes(file.length()), note ?: file.parentFile?.name, relativeTime(file.lastModified())).joinToString(" · "),
-                            leading = { Checkbox(on, { if (it) chosen.add(file) else chosen.remove(file) }) }, trailing = { IconTile(icon, tint, 28.dp) },
+                            leading = { Checkbox(on, { if (it) chosen.add(file) else chosen.remove(file) }) }, trailing = { FileIcon(file, 44.dp) },
                             selected = on, onClick = { onOpen(file) })
                     }
                     @Composable fun Section(title: String, footer: String, files: List<File>) {

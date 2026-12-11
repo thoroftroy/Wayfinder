@@ -98,9 +98,8 @@ private fun PickerScreen(intent: Intent, finish: (Pair<Int, Intent?>) -> Unit) {
                         item { Panel {
                             list.forEachIndexed { i, e ->
                                 if (i > 0) PanelDivider()
-                                val (icon, tint) = kindIcon(e.kind)
                                 val on = e.file in picked
-                                ListRow(e.name, subtitle = if (e.isDir) "${e.children} items" else formatBytes(e.size), icon = icon, tint = tint, chevron = e.isDir, selected = on,
+                                ListRow(e.name, subtitle = if (e.isDir) "${e.children} items" else formatBytes(e.size), leading = { EntryIcon(e) }, chevron = e.isDir, selected = on,
                                     onClick = {
                                         when {
                                             e.isDir -> dir = e.file
