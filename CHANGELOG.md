@@ -5,6 +5,7 @@
 - **Recent files open.** Tapping a recent file on Home opens it in its app (a note in Scribble, a PDF in Pages and so on) instead of showing an empty folder
 - **Share works.** Sharing one file sends it with its real type, so apps that only take single files (chat apps, mail) show up and can read it; several files are shared together typed by what they have in common
 - **Previews everywhere.** Free up space, Recent files and the file picker show the actual picture or a frame of the video (with a play badge) instead of a generic icon
+- Double-tap a word in any text box to select it, like everywhere else on the phone. Before, a double tap only moved the cursor
 
 ## v0.9.1
 
