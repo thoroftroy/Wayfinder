@@ -83,7 +83,11 @@ fun MediaViewer(req: Preview.Request, onClose: () -> Unit) {
                 val f = files[i]
                 // Safe folder pages are decrypted the moment you reach them.
                 val ready by produceState(req.prepare == null || f.isFile, f) { if (!value) { withContext(Dispatchers.IO) { runCatching { req.prepare?.invoke(f) } }; value = f.isFile } }
-                if (!ready) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) } else
+                if (!ready) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(color = Color.White); Text("Decrypting ${f.name}", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    }
+                } else
                 when (f.kind()) {
                     Kind.Image -> ZoomImage(f, onTap = { chrome = !chrome }, onDismiss = onClose, onFade = { fadeOut = 1f - it * .85f; if (it > .05f) chrome = false })
                     Kind.Video, Kind.Audio -> WonderVideo(android.net.Uri.fromFile(f), active = pager.currentPage == i && !pager.isScrollInProgress, controls = chrome,

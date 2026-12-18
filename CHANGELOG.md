@@ -1,5 +1,11 @@
 # Wayfinder changelog
 
+## v0.9.4
+
+- **Zooming and closing photos is easier.** Pinching works even when your first finger had already started to move the picture sideways, and a quick flick up or down closes it
+- The seek bar always jumps to the right place, also right after a file opens
+- Opening a file from the Safe folder names the file being decrypted
+
 ## v0.9.3
 
 - Double-tap a word in any text box to select it, like everywhere else on the phone. Before, a double tap only moved the cursor
