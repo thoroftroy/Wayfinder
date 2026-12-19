@@ -1,5 +1,9 @@
 # Wayfinder changelog
 
+## v0.9.5
+
+- **Text files on a computer open in Scribble where they are**, not as a copy on the phone: edits are saved back to the computer. Other files open as before
+
 ## v0.9.4
 
 - **Zooming and closing photos is easier.** Pinching works even when your first finger had already started to move the picture sideways, and a quick flick up or down closes it

@@ -719,6 +719,18 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
         else context.startActivity(Intent.createChooser(intent, "Open " + e.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         true
     }.getOrDefault(false)
+    /** A text file opens in Scribble where it is, on the computer: saving writes back to it and no copy is left on this phone. */
+    fun openText(e: RippleDoc): Boolean = runCatching {
+        if (e.isDir || e.size > 4L * 1024 * 1024 || e.name.substringAfterLast('.', "").lowercase() !in setOf("md", "markdown", "txt", "text", "org", "csv", "log", "json", "xml", "yaml", "yml", "ini", "conf", "srt", "tex", "rst", "adoc")) return false
+        val uri = when (val pr = peer) {
+            is RipplePeer.Link -> RippleLink.viewUri(pr.fp, e.id.substringAfter('|'), e.name, "${e.size}-${e.modified}")
+            is RipplePeer.Grant -> DocumentsContract.buildDocumentUriUsingTree(pr.tree, e.id)
+        }
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/plain").setPackage("dev.wonderdesk.scribble")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        intent.clipData = android.content.ClipData.newRawUri(e.name, uri)
+        context.startActivity(intent); true
+    }.getOrDefault(false)
     /** Opens a copy through a normal viewer. Used for link mode (no grant to hand out) and as a fallback. */
     fun openCopy(e: RippleDoc) {
         if (e.isDir) return
@@ -806,6 +818,7 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
                                 if (selected.isNotEmpty()) selected = if (sel) selected - e.id else selected + e.id
                                 else if (e.isDir) { stack = stack + e.id; selected = emptySet() }
                                 else if (isMedia(e) && openFolder(e)) Unit
+                                else if (openText(e)) Unit
                                 else if (peer is RipplePeer.Grant && RippleShare.view(context, peer.tree, e.id, e.mime.ifBlank { "*/*" }, e.name)) Unit
                                 // Big files go straight to the viewer and are read as it plays; only small ones are copied first.
                                 else if (peer is RipplePeer.Link && e.size > 6L * 1024 * 1024 && viewLive(e)) Unit
@@ -850,7 +863,7 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
                 Panel {
                     ListRow("Open", icon = WonderIcons.OpenInNew, onClick = {
                         menuDoc = null
-                        if (grant == null || !RippleShare.view(context, grant.tree, e.id, e.mime.ifBlank { "*/*" }, e.name)) openCopy(e)
+                        if (!openText(e) && (grant == null || !RippleShare.view(context, grant.tree, e.id, e.mime.ifBlank { "*/*" }, e.name))) openCopy(e)
                     }); PanelDivider()
                     if (!e.isDir) {
                         if (grant != null) {
