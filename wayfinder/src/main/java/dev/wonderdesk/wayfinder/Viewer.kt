@@ -76,13 +76,15 @@ fun MediaViewer(req: Preview.Request, onClose: () -> Unit) {
     val fade = remember { Animatable(0f) }
     LaunchedEffect(Unit) { fade.animateTo(1f, tween(180)) }
     BackHandler { onClose() }
+    Unseen(req.private)
     WonderKitTheme {
         val c = rememberPlayerChrome()
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.viewerBackdrop(c, fadeOut)) {
             HorizontalPager(pager, Modifier.fillMaxSize(), beyondBoundsPageCount = 1, key = { files[it].path }) { i ->
                 val f = files[i]
                 // Safe folder pages are decrypted the moment you reach them.
-                val ready by produceState(req.prepare == null || f.isFile, f) { if (!value) { withContext(Dispatchers.IO) { runCatching { req.prepare?.invoke(f) } }; value = f.isFile } }
+                val streamed = req.private && req.prepare != null && f.kind() in setOf(Kind.Video, Kind.Audio)
+                val ready by produceState(streamed || req.prepare == null || f.isFile, f) { if (!value) { withContext(Dispatchers.IO) { runCatching { req.prepare?.invoke(f) } }; value = f.isFile } }
                 if (!ready) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator(color = Color.White); Text("Decrypting ${f.name}", color = Color.White, style = MaterialTheme.typography.bodyMedium)
@@ -90,7 +92,7 @@ fun MediaViewer(req: Preview.Request, onClose: () -> Unit) {
                 } else
                 when (f.kind()) {
                     Kind.Image -> ZoomImage(f, onTap = { chrome = !chrome }, onDismiss = onClose, onFade = { fadeOut = 1f - it * .85f; if (it > .05f) chrome = false })
-                    Kind.Video, Kind.Audio -> WonderVideo(android.net.Uri.fromFile(f), active = pager.currentPage == i && !pager.isScrollInProgress, controls = chrome,
+                    Kind.Video, Kind.Audio -> WonderVideo(if (streamed) SafeProvider.uri(context, f.parentFile!!.name) else android.net.Uri.fromFile(f), active = pager.currentPage == i && !pager.isScrollInProgress, controls = chrome,
                         onToggleControls = { chrome = it }, audioOnly = f.kind() == Kind.Audio)
                     Kind.Pdf -> PdfPages(f)
                     Kind.Text, Kind.Code -> TextPage(f)
@@ -102,7 +104,7 @@ fun MediaViewer(req: Preview.Request, onClose: () -> Unit) {
             }
             androidx.compose.animation.AnimatedVisibility(chrome, Modifier.align(Alignment.TopCenter), enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
                 val f = files.getOrNull(pager.currentPage)
-                ViewerTopBar(f?.name.orEmpty(), listOfNotNull(f?.let { formatBytes(it.length()) }, if (files.size > 1) "${pager.currentPage + 1} of ${files.size}" else null, if (req.private) "Safe folder" else null).joinToString(" · "),
+                ViewerTopBar(f?.name.orEmpty(), listOfNotNull(f?.takeIf { it.isFile }?.let { formatBytes(it.length()) }, if (files.size > 1) "${pager.currentPage + 1} of ${files.size}" else null, if (req.private) "Safe folder" else null).joinToString(" · "),
                     onBack = onClose) {
                     if (req.private && f != null && f.isFile && f.kind() == Kind.Image) HudButton(WonderIcons.Edit, "Edit", c, 44.dp) {
                         // Edit in Memories (a readable copy is handed over for this one action; the original stays in the Safe folder).

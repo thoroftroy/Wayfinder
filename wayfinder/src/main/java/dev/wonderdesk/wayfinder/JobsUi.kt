@@ -27,6 +27,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
 import androidx.core.content.FileProvider
 import dev.wonderdesk.shared.*
 import kotlinx.coroutines.Dispatchers
@@ -88,16 +90,14 @@ fun SafePasswordDialog(onDismiss: () -> Unit, onOpen: () -> Unit) {
     var hint by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var saveToVault by remember { mutableStateOf(true) }
     var autoGo by remember { mutableStateOf(false) }
     var forgot by remember { mutableStateOf(false) }
     var fails by remember { mutableIntStateOf(0) }
     val hasVault = remember { runCatching { context.packageManager.getPackageInfo("dev.wonderdesk.vault", 0); true }.getOrDefault(false) }
-    // Vault keeps the Safe folder password with your others: unlock Vault (fingerprint or master password) and it fills it in.
+    // Nothing is saved in Vault any more. Earlier versions did, so after a wrong try it can still be looked up there.
     val fromVault = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
         r.data?.getStringExtra("password")?.let { pw = it; if (setUp) autoGo = true }
     }
-    val toVault = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { onOpen() }
     fun go() {
         if (!setUp && pw != pw2) { error = "The passwords don't match"; return }
         busy = true; error = null
@@ -106,13 +106,13 @@ fun SafePasswordDialog(onDismiss: () -> Unit, onOpen: () -> Unit) {
             busy = false
             r.onSuccess { ok ->
                 if (!ok) { fails++; error = if (fails >= 3) "That's not the Safe folder password. Forgotten it? You can erase the Safe folder below and start again." else "That's not the Safe folder password" }
-                else if (!setUp && hasVault && saveToVault) toVault.launch(android.content.Intent("dev.wonderdesk.vault.SAVE").setPackage("dev.wonderdesk.vault").putExtra("title", "Wayfinder Safe folder").putExtra("password", pw))
                 else onOpen()
             }.onFailure { error = it.message }
         }
     }
     LaunchedEffect(autoGo) { if (autoGo) { autoGo = false; go() } }
     WonderDialog(onDismissRequest = onDismiss, title = { Text(if (setUp) "Unlock Safe folder" else "Set a Safe folder password") }, text = {
+        NoAutofill()
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(if (setUp) "Enter the Safe folder's own password." else "This password protects only the Safe folder. It's separate from your screen lock and fingerprint, and it can't be recovered, so keep it somewhere safe.",
                 style = MaterialTheme.typography.bodyMedium)
@@ -121,9 +121,8 @@ fun SafePasswordDialog(onDismiss: () -> Unit, onOpen: () -> Unit) {
                 Field(pw2, { pw2 = it; error = null }, "Confirm password", visual = PasswordVisualTransformation(), keyboard = KeyboardType.Password)
                 Field(hint, { hint = it }, "Hint (optional)", supporting = "Shown on the unlock screen")
             } else Safe.hint(context).takeIf { it.isNotBlank() }?.let { Text("Hint: $it", style = MaterialTheme.typography.bodySmall, color = p.secondaryText) }
-            if (hasVault && setUp) WButton("Use the password in Vault", { fromVault.launch(android.content.Intent("dev.wonderdesk.vault.PICK").setPackage("dev.wonderdesk.vault").putExtra("title", "Wayfinder Safe folder")) },
+            if (hasVault && setUp && fails > 0) WButton("Look for it in Vault", { fromVault.launch(android.content.Intent("dev.wonderdesk.vault.PICK").setPackage("dev.wonderdesk.vault").putExtra("title", "Wayfinder Safe folder")) },
                 Modifier.fillMaxWidth(), icon = WonderIcons.Key)
-            if (hasVault && !setUp) SwitchRow("Keep it in Vault", saveToVault, { saveToVault = it }, subtitle = "So you can unlock the Safe folder from Vault later")
             if (setUp && fails >= 3) TextButton(onClick = { forgot = true }) { Text("Forgot the password? Erase everything", color = p.danger) }
             if (busy) LoadingStatus("Setting up your Safe folder", detail = "Encrypting the key with your password", compact = true)
             error?.let { Text(it, color = p.danger, style = MaterialTheme.typography.bodySmall) }
@@ -134,7 +133,16 @@ fun SafePasswordDialog(onDismiss: () -> Unit, onOpen: () -> Unit) {
         onConfirm = { Safe.erase(context); forgot = false; onDismiss() }, onDismiss = { forgot = false }, danger = true)
 }
 
-private const val ABOUT_SAFE = "The Safe folder has its own password, separate from your screen lock. Files are encrypted with AES-256 and only Wayfinder can read them, only after you unlock."
+private const val ABOUT_SAFE = "The Safe folder has its own password, separate from your screen lock. Files are encrypted with AES-256, taken out of the phone's gallery, and only Wayfinder can read them, only after you unlock. The password isn't kept anywhere. Uninstalling Wayfinder deletes what's inside, so move out what you want to keep first."
+
+/** An item's small picture, decrypted in memory; its kind's icon until then. */
+@Composable
+private fun SafeThumb(item: Safe.Item, icon: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val b by produceState<android.graphics.Bitmap?>(null, item.id) { value = withContext(Dispatchers.IO) { Safe.thumb(context, item) } }
+    val img = remember(b) { b?.asImageBitmap() }
+    if (img == null) icon() else androidx.compose.foundation.Image(img, null, Modifier.size(40.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+}
 
 @Composable
 fun SafeScreen(onTab: (String) -> Unit) {
@@ -157,10 +165,16 @@ fun SafeScreen(onTab: (String) -> Unit) {
     val toastRef = remember { mutableStateOf<(String) -> Unit>({}) }
     val resumed = rememberIsResumed()
     LaunchedEffect(resumed) { if (!resumed) Safe.wipeTemp(context) else if (!Safe.unlocked) { unlocked = false; items = null } }
+    // Locked or unlocked from the notification or the floating button: this screen follows at once.
+    val changes = SafeWatch.changes
+    LaunchedEffect(changes) { val now = Safe.unlocked; if (now != unlocked) { unlocked = now; if (now) { asking = false; tick++ } else { items = null; picked = emptySet(); menuFor = null; if (Preview.current?.private == true) Preview.current = null } } }
+    Unseen(unlocked)
+    LaunchedEffect(unlocked) { if (unlocked) withContext(Dispatchers.IO) { Safe.tidyLibrary(context) } }
     LaunchedEffect(unlocked, tick) { if (unlocked) items = withContext(Dispatchers.IO) { runCatching { Safe.items(context) }.getOrDefault(emptyList()) } }
     JobListener { j -> tick++; if (j.state == "failed") toastRef.value(j.error ?: "Something went wrong") else if (j.state == "done" && j.label.startsWith("Move out")) toastRef.value("Moved out of the Safe folder") }
     fun open(item: Safe.Item) = Jobs.enqueue(context, "Opening ${item.name}") { _ ->
-        val f = Safe.openTemp(context, item)
+        // Videos and music play straight from the encrypted file.
+        val f = Safe.tempFile(context, item).let { if (it.kind() == Kind.Video || it.kind() == Kind.Audio) it else Safe.openTemp(context, item) }
         // The whole Safe folder is there to swipe through, like any other folder; the others are decrypted as you reach them.
         val all = (items ?: listOf(item)).filter { Preview.canShow(Safe.tempFile(context, it)) }
         val files = all.map { Safe.tempFile(context, it) }
@@ -187,25 +201,21 @@ fun SafeScreen(onTab: (String) -> Unit) {
                     if (Safe.isSetUp(context)) "Enter the Safe folder password to see what's inside." else "Files you move here are encrypted with their own password and hidden from every other app. Choose a password to start.",
                     icon = WonderIcons.Lock, action = { WButton(if (Safe.isSetUp(context)) "Unlock" else "Set a password", { asking = true }, icon = WonderIcons.LockOpen, kind = ButtonKind.Primary) })
                 current == null -> LoadingPane("Opening your Safe folder", detail = "Reading the list of files inside")
-                current.isEmpty() -> EmptyState("Nothing in the Safe folder", "In Browse, select files, open the ⋮ menu and choose “Move to Safe folder”. They're encrypted and hidden from every other app.", icon = WonderIcons.Shield)
+                current.isEmpty() -> EmptyState("Nothing in the Safe folder", "In Browse, select files, open the ⋮ menu and choose “Move to Safe folder”, or use “Move to Safe folder” in Memories. They're encrypted and hidden from every other app.", icon = WonderIcons.Shield)
                 else -> LazyColumn(Modifier.fillMaxSize(), state = rememberTabTopList(), contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 100.dp)) {
                     val list = current
                     item { Text("${list.size} item${if (list.size == 1) "" else "s"} · ${formatBytes(list.sumOf { it.size })} · encrypted", Modifier.padding(6.dp, 0.dp, 6.dp, 10.dp), style = MaterialTheme.typography.bodySmall, color = p.secondaryText) }
                     itemsIndexed(list, key = { _, it -> it.id }) { i, it ->
                         val (icon, tint) = kindIcon(kindOf(it.name))
                         Box {
-                            ListRow(it.name, Modifier.panelItem(i, list.size), subtitle = formatBytes(it.size) + " · added " + relativeTime(it.added).replaceFirstChar { c -> c.lowercase() }, leading = { IconTile(icon, tint, 40.dp) },
+                            ListRow(it.name, Modifier.panelItem(i, list.size), subtitle = formatBytes(it.size) + " · added " + relativeTime(it.added).replaceFirstChar { c -> c.lowercase() }, leading = { SafeThumb(it) { IconTile(icon, tint, 40.dp) } },
                                 selected = it.id in picked,
                                 onLongClick = { picked = picked + it.id }, onClick = { if (picked.isNotEmpty()) picked = if (it.id in picked) picked - it.id else picked + it.id else open(it) },
                                 trailing = { if (picked.isNotEmpty()) Checkbox(it.id in picked, { on -> picked = if (on) picked + it.id else picked - it.id }) else IconButton(onClick = { menuFor = it }) { Icon(WonderIcons.MoreVert, "Options", tint = p.secondaryText) } })
                             DropdownMenu(menuFor == it, { menuFor = null }) {
                                 DropdownMenuItem({ Text("Move out of Safe folder") }, { val item = it; menuFor = null; Jobs.enqueue(context, "Move out: ${item.name}") { job -> Safe.restore(context, item, job) } }, leadingIcon = { Icon(WonderIcons.LockOpen, null) })
                                 DropdownMenuItem({ Text("Rename") }, { renaming = it; menuFor = null }, leadingIcon = { Icon(WonderIcons.DriveFileRenameOutline, null) })
-                                DropdownMenuItem({ Text("Share") }, { val item = it; menuFor = null; Jobs.enqueue(context, "Preparing ${item.name}") { _ ->
-                                    val f = Safe.openTemp(context, item)
-                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", f)
-                                    scope.launch { context.launchSafely(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(f.mime()).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share")) {} }
-                                } }, leadingIcon = { Icon(WonderIcons.Share, null) })
+                                DropdownMenuItem({ Text("Share until it locks") }, { val item = it; menuFor = null; SafeWatch.share(context, item) }, leadingIcon = { Icon(WonderIcons.Share, null) })
                                 DropdownMenuItem({ Text("Delete forever", color = p.danger) }, { deleting = it; menuFor = null }, leadingIcon = { Icon(WonderIcons.Delete, null, tint = p.danger) })
                             }
                         }
@@ -223,6 +233,7 @@ fun SafeScreen(onTab: (String) -> Unit) {
     if (changing) {
         var old by remember { mutableStateOf("") }; var new by remember { mutableStateOf("") }; var err by remember { mutableStateOf<String?>(null) }
         WonderDialog(onDismissRequest = { changing = false }, title = { Text("Change password") }, text = {
+            NoAutofill()
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Field(old, { old = it }, "Current password", visual = PasswordVisualTransformation(), keyboard = KeyboardType.Password)
                 Field(new, { new = it }, "New password", visual = PasswordVisualTransformation(), keyboard = KeyboardType.Password)

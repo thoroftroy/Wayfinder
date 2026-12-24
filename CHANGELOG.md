@@ -1,5 +1,17 @@
 # Wayfinder changelog
 
+## v0.10.0
+
+- **Fixed: files in the Safe folder still showed up in other apps.** They were encrypted and deleted, but Android's media library kept their entries, so apps like Discord listed them with a black picture. The entries go too now, also those of files you hid earlier (open the Safe folder once)
+- **The Safe folder's password isn't saved in Vault any more**, and autofill is kept away from it. If an earlier version saved it there, delete the "Wayfinder Safe folder" entry in Vault yourself
+- Videos and music in the Safe folder play straight from the encrypted file, without waiting and without a readable copy on the phone
+- An original is only deleted after its encrypted copy has been read back whole. Items have small pictures, and the Safe folder can't be captured in screenshots or seen in Recents
+- **A notification for as long as the Safe folder is unlocked**, naming the apps you gave a file to. Swipe it away or tap Lock and it locks at once: those apps lose access and the notification goes
+- **Share until it locks**: another app reads a shared file straight from the Safe folder, only while it is unlocked. Before, a readable copy was made for sharing
+- The Launcher's floating button (0.15.0) can lock and unlock it
+- Memories (0.13.0) can move photos and videos here
+- **Search in Ripple folders**: the folder you are in and everything under it
+
 ## v0.9.5
 
 - **Text files on a computer open in Scribble where they are**, not as a copy on the phone: edits are saved back to the computer. Other files open as before

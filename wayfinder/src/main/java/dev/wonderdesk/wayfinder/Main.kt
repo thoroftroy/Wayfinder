@@ -99,6 +99,8 @@ fun WayfinderApp() {
     val context = LocalContext.current
     val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     var access by remember { mutableStateOf(hasAccess()) }
+    // A readable copy left from a view that Android cut short.
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { if (Preview.current == null) Safe.wipeTemp(context) } }
     var refresh by remember { mutableIntStateOf(0) }
     DisposableEffect(owner) {
         val o = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) { access = hasAccess(); refresh++ } }

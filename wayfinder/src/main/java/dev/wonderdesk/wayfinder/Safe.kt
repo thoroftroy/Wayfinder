@@ -23,7 +23,9 @@ import javax.crypto.spec.SecretKeySpec
  * The password (PBKDF2-HMAC-SHA256, 310,000 rounds, random salt) unlocks a random 256-bit file key.
  * Files are encrypted with AES-256-GCM in 1 MB chunks, each with its own nonce and authentication tag,
  * so huge files stream with real progress, cancel straight away, and any tampering is detected.
- * Everything lives in Wayfinder's private storage, where no other app can see it.
+ * Everything lives in Wayfinder's private storage, where no other app can see it. An original is deleted only after its encrypted
+ * copy has been read back whole, and it is taken out of Android's media library too: the library kept the entry, so other apps went on
+ * listing a hidden video, with a black picture. Videos and music play straight from the encrypted file (see [SafeProvider]).
  */
 object Safe {
     private const val ITER = 310_000
@@ -34,7 +36,16 @@ object Safe {
     @Volatile private var key: SecretKeySpec? = null
     @Volatile var lastUse = 0L
     val unlocked get() = key != null && System.currentTimeMillis() - lastUse < 5 * 60_000
-    fun lock() { key = null }
+    /** Counts locks: a file opened before the last one can't be read any further. */
+    @Volatile var locks = 0; private set
+    @Volatile private var app: Context? = null
+    /** Forgets the key, takes back what other apps were given and removes readable copies. */
+    fun lock(c: Context? = app) {
+        key = null; locks++
+        val a = c?.applicationContext ?: return
+        SafeWatch.locked(a); Thread { if (!unlocked) wipeTemp(a) }.start()
+    }
+    private fun opened(c: Context) { app = c.applicationContext; SafeWatch.opened(c.applicationContext) }
     private fun k(): SecretKeySpec { val kk = key ?: throw IllegalStateException("The Safe folder is locked"); lastUse = System.currentTimeMillis(); return kk }
 
     fun dir(c: Context) = File(c.filesDir, "safe").apply { mkdirs() }
@@ -61,6 +72,7 @@ object Safe {
         key = SecretKeySpec(fileKey, "AES"); lastUse = System.currentTimeMillis()
         LegacySafe.migrate(c)
         if (!File(dir(c), "index.v2").isFile) saveIndex(c, emptyList())
+        opened(c)
     }
 
     /** Returns false for a wrong password. Slow on purpose (about half a second). */
@@ -70,6 +82,7 @@ object Safe {
         val fileKey = try { Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(128, unb64(o.getString("iv")))) }.doFinal(unb64(o.getString("key"))) }
             catch (e: AEADBadTagException) { return false }
         key = SecretKeySpec(fileKey, "AES"); lastUse = System.currentTimeMillis()
+        opened(c)
         return true
     }
 
@@ -84,7 +97,7 @@ object Safe {
     }
 
     /** Forgotten password: there's no back door, so this deletes everything in the Safe folder. */
-    fun erase(c: Context) { lock(); dir(c).deleteRecursively() }
+    fun erase(c: Context) { lock(c); dir(c).deleteRecursively() }
 
     /* ---------------------------------------------- chunked streams ---------------------------------------------- */
 
@@ -180,29 +193,99 @@ object Safe {
     fun add(c: Context, files: List<File>, job: Jobs.Job) {
         val all = files.flatMap { if (it.isDirectory) it.walkTopDown().filter { f -> f.isFile }.toList() else listOf(it) }
         val total = all.sumOf { it.length() }.coerceAtLeast(1); var done = 0L
-        val list = items(c).toMutableList()
+        val list = items(c).toMutableList(); var stuck = 0
         for (f in all) {
             job.check()
             val id = newId(); val out = File(dir(c), "$id.bin")
             try {
                 f.inputStream().buffered(CHUNK).use { i -> out.outputStream().buffered(CHUNK + 64).use { o ->
-                    encrypt(i, o, onBytes = { n -> done += n; job.report(Progress(done, total, f.name)) }, check = { job.check() })
+                    encrypt(i, o, onBytes = { n -> done += n; touch(); job.report(Progress(done, total, f.name)) }, check = { job.check() })
                 } }
+                // Read the copy back before the only other one goes: every block has to decrypt and the length has to match.
+                val back = decryptStream(out).use { s -> val b = ByteArray(CHUNK); var n = 0L; while (true) { job.check(); val r = s.read(b); if (r < 0) break; n += r }; n }
+                if (back != f.length()) throw java.io.IOException("${f.name} changed while it was being encrypted. Nothing was removed, try again")
             } catch (e: Throwable) { out.delete(); throw e }
+            runCatching { picture(f)?.let { b -> saveThumb(c, id, b) } }
             list += Item(id, f.name, f.length(), System.currentTimeMillis(), f.parent ?: "")
             saveIndex(c, list)
             f.delete()
+            if (f.exists()) stuck++ else forget(c, f.path)
         }
-        files.filter { it.isDirectory }.forEach { it.deleteRecursively() }
+        files.filter { it.isDirectory && it.walkTopDown().none { f -> f.isFile } }.forEach { it.deleteRecursively() }
+        if (stuck > 0) throw java.io.IOException("$stuck file${if (stuck == 1) " is" else "s are"} in the Safe folder, but Android didn't let Wayfinder delete the original. Delete ${if (stuck == 1) "it" else "them"} yourself")
     }
+
+    /** Takes a file that no longer exists out of Android's media library, with its thumbnail. */
+    private fun forget(c: Context, path: String) {
+        if (File(path).exists()) return
+        runCatching { c.contentResolver.delete(android.provider.MediaStore.Files.getContentUri("external"), android.provider.MediaStore.MediaColumns.DATA + "=?", arrayOf(path)) }
+        MediaScan.gone(path)
+    }
+
+    /** Removes what earlier versions left behind: library entries of files that have long been in here. */
+    fun tidyLibrary(c: Context) { runCatching { items(c).filter { it.from.isNotEmpty() }.forEach { forget(c, it.from + "/" + it.name) }; MediaScan.flush(c) } }
+
+    /* ------------------------------------------------- thumbnails ------------------------------------------------ */
+
+    private fun thumbFile(c: Context, id: String) = File(dir(c), "$id.thumb")
+    private fun picture(f: File): android.graphics.Bitmap? = when (f.kind()) {
+        Kind.Image -> android.media.ThumbnailUtils.createImageThumbnail(f, android.util.Size(256, 256), null)
+        Kind.Video -> android.media.ThumbnailUtils.createVideoThumbnail(f, android.util.Size(256, 256), null)
+        else -> null
+    }
+    private fun saveThumb(c: Context, id: String, b: android.graphics.Bitmap) {
+        val o = ByteArrayOutputStream(); b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, o)
+        thumbFile(c, id).outputStream().use { encrypt(o.toByteArray().inputStream(), it) }
+    }
+    /** The small picture of an item, decrypted in memory only. Items from before there were any get one when they are first shown. */
+    fun thumb(c: Context, item: Item): android.graphics.Bitmap? = runCatching {
+        val f = thumbFile(c, item.id); val kind = File(item.name).kind()
+        if (f.isFile) return@runCatching decryptStream(f).use { android.graphics.BitmapFactory.decodeStream(it) }
+        val b = when (kind) {
+            Kind.Image -> { val raw = decryptStream(File(dir(c), "${item.id}.bin")).use { it.readBytes() }; val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, o)
+                var s = 1; while (minOf(o.outWidth, o.outHeight) / (s * 2) >= 200) s *= 2
+                android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = s }) }
+            Kind.Video -> android.media.MediaMetadataRetriever().run { try { setDataSource(c, SafeProvider.uri(c, item)); getScaledFrameAtTime(1_000_000, 2, 256, 256) } finally { release() } }
+            else -> null
+        } ?: return@runCatching null
+        saveThumb(c, item.id, b); b
+    }.getOrNull()
+
+    /** Reads any part of an item without decrypting the rest. */
+    class Reader(private val f: java.io.RandomAccessFile, private val key: SecretKeySpec, val size: Long) : java.io.Closeable {
+        private val head = 16L
+        private val chunk: Int; private val prefix = ByteArray(8)
+        private var at = -1; private var plain = ByteArray(0)
+        private val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        init { val m = ByteArray(4); f.seek(0); f.readFully(m); if (!m.contentEquals(MAGIC)) throw java.io.IOException("Not a Safe folder file"); chunk = f.readInt(); f.readFully(prefix) }
+        private fun load(i: Int) {
+            if (i == at) return
+            val pos = head + i.toLong() * (chunk + 16); val n = minOf((chunk + 16).toLong(), f.length() - pos).toInt()
+            val enc = ByteArray(n); f.seek(pos); f.readFully(enc)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce(prefix, i))); cipher.updateAAD(aad(i, pos + n >= f.length()))
+            plain = cipher.doFinal(enc); at = i
+        }
+        @Synchronized fun read(offset: Long, size: Int, out: ByteArray): Int {
+            var n = 0
+            while (n < size && offset + n < this.size) {
+                val p = offset + n; load((p / chunk).toInt()); val o = (p % chunk).toInt(); val k = minOf(size - n, plain.size - o); if (k <= 0) break
+                System.arraycopy(plain, o, out, n, k); n += k
+            }
+            return n
+        }
+        @Synchronized override fun close() { f.close(); plain = ByteArray(0) }
+    }
+    fun reader(c: Context, id: String): Reader { val item = items(c).first { it.id == id }; return Reader(java.io.RandomAccessFile(File(dir(c), "$id.bin"), "r"), k(), item.size) }
+    fun touch() { if (key != null) lastUse = System.currentTimeMillis() }
 
     /** Decrypts back to where it came from (or [dest]) and removes it from the safe. */
     fun restore(c: Context, item: Item, job: Jobs.Job? = null, dest: File? = null): File {
         val parent = dest ?: File(item.from).takeIf { it.isDirectory || it.mkdirs() } ?: Storage.primary
         val target = Ops.uniqueName(parent, item.name)
         copyOut(item, target, c, job)
-        File(dir(c), "${item.id}.bin").delete()
         saveIndex(c, items(c).filter { it.id != item.id })
+        File(dir(c), "${item.id}.bin").delete(); thumbFile(c, item.id).delete()
+        MediaScan.add(target); MediaScan.flush(c)
         return target
     }
 
@@ -211,12 +294,11 @@ object Safe {
         try {
             decryptStream(File(dir(c), "${item.id}.bin")).use { i -> target.outputStream().buffered(CHUNK).use { o ->
                 val b = ByteArray(256 * 1024)
-                while (true) { job?.check(); val n = i.read(b); if (n < 0) break; o.write(b, 0, n); done += n; job?.report(Progress(done, item.size.coerceAtLeast(done), item.name)) }
+                while (true) { job?.check(); val n = i.read(b); if (n < 0) break; o.write(b, 0, n); done += n; touch(); job?.report(Progress(done, item.size.coerceAtLeast(done), item.name)) }
             } }
         } catch (e: Throwable) { target.delete(); throw e }
     }
 
-    /** A temporary decrypted copy for viewing; wiped when you leave the Safe folder. */
     /** Where the readable copy of an item lives while you look at it (wiped when you leave or lock the Safe folder). */
     fun tempFile(c: Context, item: Item) = File(File(c.cacheDir, "safe-view/${item.id}"), item.name)
 
@@ -230,7 +312,7 @@ object Safe {
 
     fun wipeTemp(c: Context) { File(c.cacheDir, "safe-view").deleteRecursively() }
 
-    fun delete(c: Context, item: Item) { File(dir(c), "${item.id}.bin").delete(); saveIndex(c, items(c).filter { it.id != item.id }) }
+    fun delete(c: Context, item: Item) { File(dir(c), "${item.id}.bin").delete(); thumbFile(c, item.id).delete(); saveIndex(c, items(c).filter { it.id != item.id }) }
 
     fun rename(c: Context, item: Item, name: String) = saveIndex(c, items(c).map { if (it.id == item.id) it.copy(name = name) else it })
 }

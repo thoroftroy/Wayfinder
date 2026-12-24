@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +34,7 @@ import androidx.core.content.FileProvider
 import dev.wonderdesk.shared.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -195,6 +197,17 @@ object RippleLink {
         return out.sortedWith(compareByDescending<RippleDoc> { it.isDir }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
+    /** Everything under [path] with the words in its name. Null: this computer's Ripple is too old to search. */
+    fun find(c: Context, fp: String, path: String, query: String): Pair<List<RippleDoc>, Boolean>? {
+        val b = c.contentResolver.call(android.net.Uri.parse("content://$AUTH"), "find", null, android.os.Bundle().apply { putString("fp", fp); putString("path", absPath(path)); putString("query", query) }) ?: return null
+        b.getString("error")?.let { if (it.startsWith("unknown request")) return null else throw java.io.IOException(it) }
+        val a = org.json.JSONArray(b.getString("entries") ?: "[]")
+        return (0 until a.length()).map { i -> a.getJSONObject(i).let { o ->
+            val dir = o.optBoolean("dir"); val name = o.getString("name")
+            RippleDoc("$fp|" + o.getString("path"), name, dir, o.optLong("size"), o.optLong("mtime"), if (dir) DocumentsContract.Document.MIME_TYPE_DIR else android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()).orEmpty())
+        } } to b.getBoolean("more")
+    }
+
     private fun call(c: Context, method: String, fp: String, path: String, to: String? = null): android.os.Bundle? {
         val b = android.os.Bundle().apply { putString("fp", fp); putString("path", path); if (to != null) putString("to", to) }
         return c.contentResolver.call(android.net.Uri.parse("content://$AUTH"), method, null, b)
@@ -245,6 +258,32 @@ object RippleDocs {
             }
         } ?: throw java.io.FileNotFoundException("Couldn't reach the computer. Open Ripple to reconnect, then try again.")
         return out.sortedWith(compareByDescending<RippleDoc> { it.isDir }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
+
+    /**
+     * Searches [docId] and every folder in it, calling [found] as results come in; returns whether there may be more. The computer does it
+     * when it can; one with an older Ripple is searched folder by folder from here, for up to half a minute.
+     */
+    suspend fun search(c: Context, peer: RipplePeer, docId: String, query: String, found: (List<RippleDoc>) -> Unit): Boolean {
+        val words = query.lowercase().split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty()) return false
+        if (peer is RipplePeer.Link) RippleLink.find(c, peer.fp, docId.substringAfter('|'), query)?.let { found(it.first); return it.second }
+        val end = System.currentTimeMillis() + 30_000; var level = listOf(docId); var count = 0; var first = true
+        while (level.isNotEmpty()) {
+            val next = mutableListOf<String>()
+            for (d in level) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (System.currentTimeMillis() > end || count >= 300) return true
+                // The first folder has to answer; one deeper down that can't be read is only left out.
+                val kids = if (first) children(c, peer, d) else runCatching { children(c, peer, d) }.getOrDefault(emptyList())
+                first = false
+                val hits = kids.filter { k -> !k.name.startsWith(".") && words.all { it in k.name.lowercase() } }
+                if (hits.isNotEmpty()) { count += hits.size; found(hits) }
+                next += kids.filter { it.isDir && !it.name.startsWith(".") && it.name != "node_modules" }.map { it.id }
+            }
+            level = next
+        }
+        return false
     }
 
     fun mkdir(c: Context, peer: RipplePeer, parentId: String, name: String): String {
@@ -667,6 +706,15 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     var selected by remember(cur) { mutableStateOf(setOf<String>()) }
+    // Search: this folder and everything in it. Leaving a found folder with Back returns to the results.
+    var searching by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var searchedIn by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }   // how deep the search began
+    var hits by remember { mutableStateOf<List<RippleDoc>>(emptyList()) }
+    var looking by remember { mutableStateOf(false) }
+    var moreHits by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    val inResults = searching && query.isNotBlank() && stack.size == searchedIn
     var dialog by remember { mutableStateOf<String?>(null) }
     var menuDoc by remember { mutableStateOf<RippleDoc?>(null) }
     var shownFor by remember { mutableStateOf<String?>(null) }
@@ -686,12 +734,20 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
                 } else toastRef.value(it.message ?: "Couldn't refresh")
             }
     }
+    LaunchedEffect(searching, query, inResults, if (inResults) tick else 0) {
+        if (!inResults) return@LaunchedEffect
+        kotlinx.coroutines.delay(350)
+        hits = emptyList(); looking = true; moreHits = false; searchError = null
+        runCatching { withContext(Dispatchers.IO) { RippleDocs.search(context, peer, cur, query.trim()) { l -> scope.launch { hits = (hits + l).distinctBy { it.id } } } } }
+            .onSuccess { moreHits = it }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; searchError = it.message ?: "Couldn't reach ${computer.name}" }
+        looking = false
+    }
     fun runOp(label: String, work: ((Progress) -> Unit) -> Unit) { Jobs.enqueue(context, label) { job -> work { pr -> job.report(pr) } }; selected = emptySet() }
     fun docMime(d: RippleDoc) = d.mime.ifBlank { android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(d.name.substringAfterLast('.', "").lowercase()) ?: "" }
     fun isMedia(d: RippleDoc) = !d.isDir && docMime(d).let { it.startsWith("image/") || it.startsWith("video/") }
     /** Opens a photo or video with the rest of this computer folder to swipe through in Memories; Back returns to this folder. */
     fun openFolder(e: RippleDoc): Boolean = runCatching {
-        val sibs = (docs ?: return false).filter { isMedia(it) }
+        val sibs = (if (inResults) hits else docs ?: return false).filter { isMedia(it) }
         val at = sibs.indexOfFirst { it.id == e.id }
         if (sibs.size < 2 || at < 0) return false
         val uris = sibs.map { d -> when (val pr = peer) {
@@ -750,7 +806,7 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
         else if (j.state == "failed") toastRef.value(j.error ?: "${j.label} didn't finish")
         else if (!j.label.startsWith("Opening")) toastRef.value(when (j.state) { "done" -> "${j.label} done"; "cancelled" -> "${j.label} cancelled"; else -> j.error ?: "${j.label} didn't finish" })
     }
-    val selection = docs.orEmpty().filter { it.id in selected }
+    val selection = (if (inResults) hits else docs.orEmpty()).filter { it.id in selected }
     val upload = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         runOp("Upload") { rep ->
@@ -773,9 +829,9 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
             }
         }
     }
-    BackHandler { when { selected.isNotEmpty() -> selected = emptySet(); stack.size > 1 -> stack = stack.dropLast(1); else -> onClose() } }
+    BackHandler { when { selected.isNotEmpty() -> selected = emptySet(); searching && stack.size <= searchedIn -> { searching = false; query = "" }; stack.size > 1 -> stack = stack.dropLast(1); else -> onClose() } }
     WonderApp(appName = "Wayfinder", about = NET_ABOUT, title = if (selected.isNotEmpty()) "${selected.size} selected" else docs?.let { cur.substringAfterLast('/') }?.takeIf { it.isNotBlank() } ?: computer.name,
-        subtitle = "${computer.name} · stays on your computer", onBack = { if (selected.isNotEmpty()) selected = emptySet() else if (stack.size > 1) stack = stack.dropLast(1) else onClose() },
+        subtitle = "${computer.name} · stays on your computer", onBack = { if (selected.isNotEmpty()) selected = emptySet() else if (searching && stack.size <= searchedIn) { searching = false; query = "" } else if (stack.size > 1) stack = stack.dropLast(1) else onClose() },
         actions = {
             if (selected.isNotEmpty()) {
                 ToolbarButton(WonderIcons.Download, "Save to phone", {
@@ -787,6 +843,7 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
                 })
                 ToolbarButton(WonderIcons.Delete, "Delete", { dialog = "delete" })
             } else {
+                ToolbarButton(WonderIcons.Search, "Search this folder", { if (searching) { searching = false; query = "" } else { searching = true; searchedIn = stack.size } })
                 ToolbarButton(WonderIcons.UploadFile, "Send files here", { upload.launch(arrayOf("*/*")) })
                 ToolbarButton(WonderIcons.CreateNewFolder, "New folder", { dialog = "mkdir" })
                 ToolbarButton(WonderIcons.Refresh, "Refresh", { tick++; docs = null })
@@ -798,19 +855,27 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
             WonderMenuItem("Open in Ripple app", WonderIcons.DeveloperBoard) { RippleShare.open(context, computer.fp) },
         )) {
         toastRef.value = LocalToast.current
-        Box(Modifier.fillMaxSize()) {
-            val current = docs; val err = error
+        Column(Modifier.fillMaxSize()) {
+        if (searching && stack.size == searchedIn) {
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { focus.requestFocus() } }
+            SearchField(query, { query = it }, "Search ${cur.substringAfterLast('/').ifBlank { computer.name }} and its folders", Modifier.padding(16.dp, 8.dp).focusRequester(focus))
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val current = if (inResults) hits else docs; val err = if (inResults) searchError else error
             when {
-                err != null && current == null -> EmptyState("Couldn't reach ${computer.name}", err, icon = WonderIcons.Error, action = { WButton("Try again", { tick++; docs = null }, icon = WonderIcons.Refresh) })
+                inResults && hits.isEmpty() && err == null -> if (looking) LoadingPane("Searching ${computer.name}", detail = "Looking for “${query.trim()}” in this folder and everything in it") else EmptyState("Nothing found", "No file or folder in here has “${query.trim()}” in its name. Hidden files aren't searched.", icon = WonderIcons.Search)
+                err != null && current.isNullOrEmpty() -> EmptyState("Couldn't reach ${computer.name}", err, icon = WonderIcons.Error, action = { WButton("Try again", { tick++; docs = null }, icon = WonderIcons.Refresh) })
                 current == null -> LoadingPane("Reaching your computer", detail = "Asking it for this folder over Ripple")
                 current.isEmpty() -> EmptyState("This folder is empty", "Send files here with the upload button. They land on ${computer.name}.", icon = WonderIcons.FolderOpen)
                 else -> LazyColumn(Modifier.fillMaxSize(), state = rememberTabTopList(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp)) {
                     item(key = "on-computer") { OnComputerBadge(Modifier.padding(bottom = 8.dp), "On ${computer.name}, not on this phone") }
+                    if (inResults) item(key = "found") { Text("${current.size} found" + (if (looking) ", still looking" else if (moreHits) ". There may be more: add another word" else ""), Modifier.padding(6.dp, 0.dp, 6.dp, 8.dp), style = MaterialTheme.typography.bodySmall, color = p.secondaryText) }
                     itemsIndexed(current, key = { _, e -> e.id }) { i, e ->
                         val sel = e.id in selected
                         val kind = if (e.isDir) Kind.Folder else kindOf(e.name)
                         val (icon, tint) = kindIcon(kind)
-                        ListRow(e.name, Modifier.panelItem(i, current.size), subtitle = (if (e.isDir) "Folder" else formatBytes(e.size)) + " · " + dev.wonderdesk.shared.relativeTime(e.modified),
+                        ListRow(e.name, Modifier.panelItem(i, current.size), subtitle = (if (inResults) e.id.substringAfter('|').substringBeforeLast('/').removePrefix(cur.substringAfter('|')).trim('/').ifBlank { "This folder" } + " · " else "") + (if (e.isDir) "Folder" else formatBytes(e.size)) + " · " + dev.wonderdesk.shared.relativeTime(e.modified),
                             leading = { if (peer is RipplePeer.Link && isMedia(e) && e.size < 60L * 1024 * 1024) RemoteThumb(RippleLink.viewUri((peer as RipplePeer.Link).fp, e.id.substringAfter('|'), e.name, "${e.size}-${e.modified}"), docMime(e).startsWith("video/"), e.size, 40.dp) { IconTile(icon, tint, 40.dp) } else IconTile(icon, tint, 40.dp) }, selected = sel,
                             trailing = if (selected.isNotEmpty()) ({ Checkbox(sel, { on -> selected = if (on) selected + e.id else selected - e.id }) }) else null,
                             onLongClick = { selected = selected + e.id },
@@ -828,6 +893,7 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
                 }
             }
             JobsStrip(Modifier.align(Alignment.BottomCenter))
+        }
         }
     }
     when (dialog) {
