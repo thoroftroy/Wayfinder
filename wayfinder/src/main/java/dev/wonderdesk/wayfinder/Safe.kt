@@ -187,13 +187,16 @@ object Safe {
         tmp.renameTo(File(dir(c), "index.v2"))
     }
 
+    /** Every change to the list goes through here, on the list as it is now: two jobs at once can't undo each other's. */
+    @Synchronized private fun change(c: Context, f: (List<Item>) -> List<Item>) = saveIndex(c, f(items(c)))
+
     private fun newId(): String = random(12).joinToString("") { "%02x".format(it) }
 
     /** Encrypts [files] (and folders) into the safe, then deletes the originals. Reports byte progress. */
     fun add(c: Context, files: List<File>, job: Jobs.Job) {
         val all = files.flatMap { if (it.isDirectory) it.walkTopDown().filter { f -> f.isFile }.toList() else listOf(it) }
         val total = all.sumOf { it.length() }.coerceAtLeast(1); var done = 0L
-        val list = items(c).toMutableList(); var stuck = 0
+        var stuck = 0
         for (f in all) {
             job.check()
             val id = newId(); val out = File(dir(c), "$id.bin")
@@ -206,8 +209,8 @@ object Safe {
                 if (back != f.length()) throw java.io.IOException("${f.name} changed while it was being encrypted. Nothing was removed, try again")
             } catch (e: Throwable) { out.delete(); throw e }
             runCatching { picture(f)?.let { b -> saveThumb(c, id, b) } }
-            list += Item(id, f.name, f.length(), System.currentTimeMillis(), f.parent ?: "")
-            saveIndex(c, list)
+            val new = Item(id, f.name, f.length(), System.currentTimeMillis(), f.parent ?: "")
+            change(c) { it + new }
             f.delete()
             if (f.exists()) stuck++ else forget(c, f.path)
         }
@@ -283,7 +286,7 @@ object Safe {
         val parent = dest ?: File(item.from).takeIf { it.isDirectory || it.mkdirs() } ?: Storage.primary
         val target = Ops.uniqueName(parent, item.name)
         copyOut(item, target, c, job)
-        saveIndex(c, items(c).filter { it.id != item.id })
+        change(c) { l -> l.filter { it.id != item.id } }
         File(dir(c), "${item.id}.bin").delete(); thumbFile(c, item.id).delete()
         MediaScan.add(target); MediaScan.flush(c)
         return target
@@ -312,9 +315,51 @@ object Safe {
 
     fun wipeTemp(c: Context) { File(c.cacheDir, "safe-view").deleteRecursively() }
 
-    fun delete(c: Context, item: Item) { File(dir(c), "${item.id}.bin").delete(); thumbFile(c, item.id).delete(); saveIndex(c, items(c).filter { it.id != item.id }) }
+    @Synchronized fun delete(c: Context, item: Item) { File(dir(c), "${item.id}.bin").delete(); thumbFile(c, item.id).delete(); change(c) { l -> l.filter { it.id != item.id } } }
 
-    fun rename(c: Context, item: Item, name: String) = saveIndex(c, items(c).map { if (it.id == item.id) it.copy(name = name) else it })
+    /** A readable copy where the item came from; the one in here stays. */
+    fun copyTo(c: Context, item: Item, job: Jobs.Job? = null): File {
+        val parent = File(item.from).takeIf { it.path.startsWith("/storage/") && (it.isDirectory || it.mkdirs()) } ?: Storage.primary
+        return Ops.uniqueName(parent, item.name).also { copyOut(item, it, c, job); MediaScan.add(it); MediaScan.flush(c) }
+    }
+
+    /**
+     * Takes what another app made of [id] and encrypts it into the safe: in the place of that item, or next to it as a new one. The old one
+     * is only given up once the new one has been read back whole.
+     */
+    fun put(c: Context, id: String, called: String, input: InputStream, size: Long, replace: Boolean) {
+        val from = requireNotNull(items(c).firstOrNull { it.id == id }) { "It is no longer in the Safe folder" }
+        // An editor that asked while this was locked only knows the id.
+        val name = if (called.startsWith(id)) from.name.substringBeforeLast('.') + called.removePrefix(id) else called
+        require(size > 0) { "There was nothing to save" }
+        val nid = if (replace) id else newId(); val tmp = File(dir(c), "$nid.new")
+        try {
+            tmp.outputStream().buffered(CHUNK + 64).use { o -> encrypt(input, o, onBytes = { touch() }) }
+            val back = decryptStream(tmp).use { s -> val b = ByteArray(CHUNK); var n = 0L; while (true) { val r = s.read(b); if (r < 0) break; n += r; touch() }; n }
+            if (back != size) throw java.io.IOException("It didn't arrive whole, so nothing was changed. Is the phone full?")
+            change(c) { list ->
+                val old = list.firstOrNull { it.id == id } ?: throw java.io.IOException("It is no longer in the Safe folder")
+                val names = list.filter { it.id != nid }.map { it.name.lowercase() }.toSet(); val given = name.substringAfterLast('/').ifBlank { old.name }; val ext = given.substringAfterLast('.', ""); var free = given; var k = 2
+                while (free.lowercase() in names) { free = given.substringBeforeLast('.') + " ($k)" + if (ext.isEmpty()) "" else ".$ext"; k++ }
+                if (!tmp.renameTo(File(dir(c), "$nid.bin"))) throw java.io.IOException("Couldn't write to the Safe folder")
+                if (replace) { thumbFile(c, id).delete(); list.map { if (it.id == id) old.copy(name = free, size = size) else it } } else list + Item(nid, free, size, System.currentTimeMillis(), old.from)
+            }
+        } catch (e: Throwable) { tmp.delete(); throw e }
+        if (replace) File(c.cacheDir, "safe-view/$id").deleteRecursively()
+        SafeWatch.stored(c)
+    }
+
+    /** What a photo or video says about itself. */
+    fun facts(c: Context, item: Item): List<Pair<String, String>> = runCatching {
+        when (File(item.name).kind()) {
+            Kind.Video, Kind.Audio -> android.media.MediaMetadataRetriever().run { try { setDataSource(c, SafeProvider.uri(c, item)); val ms = extractMetadata(9)?.toLongOrNull() ?: 0; val w = extractMetadata(18); val h = extractMetadata(19)
+                listOfNotNull("Length" to "%d:%02d".format(ms / 60_000, ms / 1000 % 60), if (w != null && h != null) "Picture" to "$w × $h" else null) } finally { release() } }
+            Kind.Image -> { val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }; decryptStream(File(dir(c), "${item.id}.bin")).use { android.graphics.BitmapFactory.decodeStream(it, null, o) }; if (o.outWidth > 0) listOf("Picture" to "${o.outWidth} × ${o.outHeight}") else emptyList() }
+            else -> emptyList()
+        }
+    }.getOrDefault(emptyList())
+
+    @Synchronized fun rename(c: Context, item: Item, name: String) = change(c) { l -> l.map { if (it.id == item.id) it.copy(name = name) else it } }
 }
 
 /** Reads items from the first Safe folder version (Keystore key + screen lock) so they can move to the password-based format. */

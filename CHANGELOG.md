@@ -1,5 +1,13 @@
 # Wayfinder changelog
 
+## v0.11.0
+
+- **Things in the Safe folder have all their options** (reported 24 December), in the list and while you look at them: Edit and Studio for photos, Edit for videos, Play in Memories, Share until it locks, Rename, Details, Copy out, Move out and Delete. Editing needs Memories 0.14.0, and the result goes back into the Safe folder: next to the original or in its place
+- Show the Safe folder as pictures or as a list, sort it, and show only photos or videos
+- Two things changing the Safe folder at the same moment can no longer undo each other's change to its list
+- Locking the Safe folder also takes back the permission to edit
+- Back closes an open menu again. On Android 13 and later it did nothing
+
 ## v0.10.0
 
 - **Fixed: files in the Safe folder still showed up in other apps.** They were encrypted and deleted, but Android's media library kept their entries, so apps like Discord listed them with a black picture. The entries go too now, also those of files you hid earlier (open the Safe folder once)

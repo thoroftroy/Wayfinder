@@ -59,11 +59,14 @@ class SafeWatch : Service() {
 
         /** Called by [Safe.lock]: takes back every file and removes the notification. */
         fun locked(c: Context) {
-            synchronized(shared) { shared.forEach { s -> runCatching { c.revokeUriPermission(s.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }; shared.clear() }
+            synchronized(shared) { shared.forEach { s -> runCatching { c.revokeUriPermission(s.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } }; shared.clear() }
             runCatching { c.stopService(Intent(c, SafeWatch::class.java)) }
             runCatching { c.getSystemService(NotificationManager::class.java).cancel(ID) }
             told(c)
         }
+
+        /** Something in the Safe folder is new or different. */
+        fun stored(c: Context) = told(c)
 
         private fun update(c: Context) { runCatching { c.startService(Intent(c, SafeWatch::class.java)) }.onFailure { runCatching { c.getSystemService(NotificationManager::class.java).notify(ID, notice(c)) } }; told(c) }
 

@@ -51,6 +51,40 @@ class SafeProvider : ContentProvider() {
         val cols = p ?: arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
         return android.database.MatrixCursor(cols).apply { addRow(cols.map { when (it) { android.provider.OpenableColumns.DISPLAY_NAME -> i.name; android.provider.OpenableColumns.SIZE -> i.size; "mime_type" -> File(i.name).mime(); else -> null } }) }
     }
+
+    /** What an app that edits an item may still do for it. Given only to an app that holds write access to that item at that moment. */
+    private class Pass(val id: String, val uid: Int, val locks: Int)
+    private val passes = java.util.concurrent.ConcurrentHashMap<String, Pass>()
+
+    /**
+     * How Memories puts an edited photo or video back. "edit" gives a pass for the item, if the caller was lent it for editing; "stay" keeps
+     * the Safe folder unlocked while it is being edited; "save" encrypts a finished file into the Safe folder. Nothing here reads anything out.
+     */
+    override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle? {
+        val c = context!!; val uid = android.os.Binder.getCallingUid(); val u = Uri.parse(arg ?: return null); val id = u.lastPathSegment ?: return null
+        fun answer(error: String?) = android.os.Bundle().apply { putBoolean("ok", error == null); putString("error", error) }
+        if (method == "edit") {
+            if (u.authority != "${c.packageName}.safe" || c.checkCallingUriPermission(u, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) != android.content.pm.PackageManager.PERMISSION_GRANTED) throw SecurityException("Not lent for editing")
+            val key = java.util.UUID.randomUUID().toString(); passes[key] = Pass(id, uid, Safe.locks); if (Safe.unlocked) Safe.touch()
+            return android.os.Bundle().apply { putString("pass", key) }
+        }
+        val pass = extras?.getString("pass")?.let { passes[it] }
+        if (pass == null || pass.uid != uid || pass.id != id) throw SecurityException("Not lent for editing")
+        return when (method) {
+            // Once you locked it, a file that is still open elsewhere doesn't hold it open the next time.
+            "stay" -> { if (Safe.unlocked && pass.locks == Safe.locks) Safe.touch(); answer(null).apply { putBoolean("locked", !Safe.unlocked) } }
+            "save" -> {
+                if (!Safe.unlocked) return answer("The Safe folder is locked. Unlock it in Wayfinder and save again")
+                extras.classLoader = ParcelFileDescriptor::class.java.classLoader
+                @Suppress("DEPRECATION") val fd = extras.getParcelable<ParcelFileDescriptor>("file") ?: return answer("There was nothing to save")
+                // The work is Wayfinder's own from here on, not the caller's.
+                val me = android.os.Binder.clearCallingIdentity()
+                try { fd.use { Safe.put(c, id, extras.getString("name").orEmpty(), java.io.FileInputStream(it.fileDescriptor), it.statSize, extras.getBoolean("replace")) }; answer(null) }
+                catch (e: Exception) { answer(e.message ?: "Couldn't save it") } finally { android.os.Binder.restoreCallingIdentity(me) }
+            }
+            else -> null
+        }
+    }
     override fun insert(u: Uri, v: ContentValues?): Uri? = null
     override fun delete(u: Uri, s: String?, a: Array<String>?) = 0
     override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0

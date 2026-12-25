@@ -77,10 +77,16 @@ fun MediaViewer(req: Preview.Request, onClose: () -> Unit) {
     LaunchedEffect(Unit) { fade.animateTo(1f, tween(180)) }
     BackHandler { onClose() }
     Unseen(req.private)
+    val scope = rememberCoroutineScope(); var menu by remember { mutableStateOf(false) }
+    val acts = remember { SafeActs(context, scope, { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }, {}, gone = onClose) }
+    // Goes up when an edited picture came back: the page is then read again.
+    val changes = if (req.private) SafeWatch.changes else 0
+    val safeItems by produceState(emptyList<Safe.Item>(), changes) { if (req.private) value = withContext(Dispatchers.IO) { runCatching { Safe.items(context) }.getOrDefault(emptyList()) } }
     WonderKitTheme {
+        if (req.private) acts.Dialogs()
         val c = rememberPlayerChrome()
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.viewerBackdrop(c, fadeOut)) {
-            HorizontalPager(pager, Modifier.fillMaxSize(), beyondBoundsPageCount = 1, key = { files[it].path }) { i ->
+            HorizontalPager(pager, Modifier.fillMaxSize(), beyondBoundsPageCount = 1, key = { files[it].path }) { i -> key(changes) {
                 val f = files[i]
                 // Safe folder pages are decrypted the moment you reach them.
                 val streamed = req.private && req.prepare != null && f.kind() in setOf(Kind.Video, Kind.Audio)
@@ -101,15 +107,17 @@ fun MediaViewer(req: Preview.Request, onClose: () -> Unit) {
                             Modifier.padding(24.dp).mediaGlass(c).padding(18.dp), color = c.ink, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
-            }
+            } }
             androidx.compose.animation.AnimatedVisibility(chrome, Modifier.align(Alignment.TopCenter), enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut()) {
                 val f = files.getOrNull(pager.currentPage)
                 ViewerTopBar(f?.name.orEmpty(), listOfNotNull(f?.takeIf { it.isFile }?.let { formatBytes(it.length()) }, if (files.size > 1) "${pager.currentPage + 1} of ${files.size}" else null, if (req.private) "Safe folder" else null).joinToString(" · "),
                     onBack = onClose) {
-                    if (req.private && f != null && f.isFile && f.kind() == Kind.Image) HudButton(WonderIcons.Edit, "Edit", c, 44.dp) {
-                        // Edit in Memories (a readable copy is handed over for this one action; the original stays in the Safe folder).
-                        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_EDIT).setDataAndType(androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", f), "image/*")
-                            .setPackage("dev.wonderdesk.memories").addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) }
+                    // The same options as in the list. The item's id is the folder its page is in.
+                    val item = if (req.private && f != null) safeItems.firstOrNull { it.id == f.parentFile?.name } else null
+                    if (item != null) {
+                        if (f!!.kind() == Kind.Image || f.kind() == Kind.Video) HudButton(if (f.kind() == Kind.Video) WonderIcons.ContentCut else WonderIcons.Edit, "Edit", c, 44.dp) { acts.edit(item) }
+                        if (f.kind() == Kind.Image) HudButton(WonderIcons.Layers, "Studio", c, 44.dp) { acts.studio(item) }
+                        Box { HudButton(WonderIcons.MoreVert, "Options", c, 44.dp) { menu = true }; acts.Menu(item, menu) { menu = false } }
                     }
                     if (!req.private && f != null) HudButton(WonderIcons.Share, "Share", c, 44.dp) { shareFiles(context, listOf(f)) {} }
                 }
