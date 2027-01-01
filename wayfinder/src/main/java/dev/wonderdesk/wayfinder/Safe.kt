@@ -42,11 +42,13 @@ object Safe {
     /** Forgets the key, takes back what other apps were given and removes readable copies. */
     fun lock(c: Context? = app) {
         key = null; locks++
+        // What was being looked at goes at once, wherever the lock came from: its list of names stayed up, with black pictures.
+        if (Preview.current?.private == true) Preview.current = null
         val a = c?.applicationContext ?: return
         SafeWatch.locked(a); Thread { if (!unlocked) wipeTemp(a) }.start()
     }
     private fun opened(c: Context) { app = c.applicationContext; SafeWatch.opened(c.applicationContext) }
-    private fun k(): SecretKeySpec { val kk = key ?: throw IllegalStateException("The Safe folder is locked"); lastUse = System.currentTimeMillis(); return kk }
+    private fun k(): SecretKeySpec { val kk = key?.takeIf { unlocked } ?: throw IllegalStateException("The Safe folder is locked"); lastUse = System.currentTimeMillis(); return kk }
 
     fun dir(c: Context) = File(c.filesDir, "safe").apply { mkdirs() }
     private fun keyFile(c: Context) = File(dir(c), "key.json")
@@ -293,7 +295,7 @@ object Safe {
         @Synchronized override fun close() { f.close(); plain = ByteArray(0) }
     }
     fun reader(c: Context, id: String): Reader { val item = items(c).first { it.id == id }; return Reader(java.io.RandomAccessFile(File(dir(c), "$id.bin"), "r"), k(), item.size) }
-    fun touch() { if (key != null) lastUse = System.currentTimeMillis() }
+    fun touch() { if (unlocked) lastUse = System.currentTimeMillis() }
 
     /** Decrypts back to where it came from (or [dest]) and removes it from the safe. */
     fun restore(c: Context, item: Item, job: Jobs.Job? = null, dest: File? = null): File {

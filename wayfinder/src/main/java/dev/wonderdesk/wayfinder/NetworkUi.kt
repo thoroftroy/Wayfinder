@@ -2,6 +2,8 @@
 
 package dev.wonderdesk.wayfinder
 
+import androidx.compose.foundation.combinedClickable
+
 import android.content.Context
 import android.content.Intent
 import android.provider.DocumentsContract
@@ -176,7 +178,7 @@ object RippleLink {
         return out
     }
 
-    fun ls(c: Context, fp: String, path: String): List<RippleDoc> {
+    fun ls(c: Context, fp: String, path: String, hidden: Boolean = false): List<RippleDoc> {
         val q = absPath(path.ifEmpty { "/" })
         val out = mutableListOf<RippleDoc>()
         c.contentResolver.query(lsUri(fp, q), null, null, null, null)?.use { cur ->
@@ -185,7 +187,7 @@ object RippleLink {
             val iHid = cur.getColumnIndex("hidden"); val iPath = cur.getColumnIndex("path")
             while (cur.moveToNext()) {
                 val name = if (iName >= 0) cur.getString(iName).orEmpty() else continue
-                if (name.isEmpty() || (iHid >= 0 && cur.getInt(iHid) != 0)) continue
+                if (name.isEmpty() || (!hidden && iHid >= 0 && cur.getInt(iHid) != 0)) continue
                 val dir = (if (iDir >= 0) cur.getInt(iDir) else 0) != 0
                 val p = absPath((if (iPath >= 0) cur.getString(iPath) else null).orEmpty().ifBlank { q.trimEnd('/') + "/" + name })
                 val mime = if (dir) android.provider.DocumentsContract.Document.MIME_TYPE_DIR
@@ -218,6 +220,28 @@ object RippleLink {
     fun rename(c: Context, fp: String, docId: String, name: String) { call(c, "mv", fp, absPath(docId.substringAfter('|')), absPath(docId.substringAfterLast('/').let { docId.substringBeforeLast('/') + "/" + name })) }
     fun delete(c: Context, fp: String, doc: RippleDoc) { call(c, "rm", fp, absPath(doc.id.substringAfter('|'))) }
 
+    /** Copies ("cp"), moves ("mv"), deletes ("rm"), zips or unzips many things, whole folders too. The computer does it; this waits and reports. */
+    fun job(c: Context, fp: String, kind: String, paths: List<String>, to: String?, report: (Progress) -> Unit) {
+        fun ask(method: String, b: android.os.Bundle): org.json.JSONObject {
+            b.putString("fp", fp)
+            val a = c.contentResolver.call(android.net.Uri.parse("content://$AUTH"), method, null, b) ?: throw java.io.IOException("Update Ripple on this phone to do this")
+            return org.json.JSONObject(a.getString("reply") ?: "{}")
+        }
+        val o = ask("file_job", android.os.Bundle().apply { putString("kind", kind); putStringArrayList("paths", ArrayList(paths.map { absPath(it) })); if (to != null) putString("to", absPath(to)) })
+        o.optString("error").takeIf { it.isNotEmpty() }?.let { throw java.io.IOException(if (it.startsWith("unknown request")) "The computer's Ripple is too old for this. It updates itself within hours" else it) }
+        val id = o.getInt("job"); var missed = 0
+        while (true) {
+            val s = ask("file_job_state", android.os.Bundle().apply { putInt("job", id); putBoolean("stop", Ops.cancel) })
+            val e = s.optString("error")
+            // The connection may be away for a moment; the computer carries on meanwhile.
+            if (e.isNotEmpty()) { if (e.startsWith("The computer doesn't know") || ++missed > 40) throw java.io.IOException(e); Thread.sleep(1500); continue }
+            missed = 0
+            report(Progress(s.optLong("done"), s.optLong("total").coerceAtLeast(1), s.optString("now")))
+            if (s.optBoolean("finished")) { if (s.optBoolean("stopped")) throw Cancelled(); if (s.has("failed")) throw java.io.IOException(s.optString("failed")); return }
+            Thread.sleep(350)
+        }
+    }
+
     fun openRead(c: Context, fp: String, path: String): java.io.InputStream? =
         c.contentResolver.openInputStream(fileUri(fp, absPath(path)))
 
@@ -231,8 +255,8 @@ data class RippleDoc(val id: String, val name: String, val isDir: Boolean, val s
 object RippleDocs {
     private fun grant(tree: String) = android.net.Uri.parse(tree)
 
-    fun children(c: Context, peer: RipplePeer, docId: String): List<RippleDoc> {
-        if (peer is RipplePeer.Link) return RippleLink.ls(c, peer.fp, docId.substringAfter('|'))
+    fun children(c: Context, peer: RipplePeer, docId: String, hidden: Boolean = false): List<RippleDoc> {
+        if (peer is RipplePeer.Link) return RippleLink.ls(c, peer.fp, docId.substringAfter('|'), hidden)
         val tree = grant((peer as RipplePeer.Grant).tree.toString())
         val out = mutableListOf<RippleDoc>()
         // Null projection: some provider versions crash when asked for a subset of columns.
@@ -317,6 +341,37 @@ object RippleDocs {
         val tree = grant((peer as RipplePeer.Grant).tree.toString())
         if (!DocumentsContract.deleteDocument(c.contentResolver, DocumentsContract.buildDocumentUriUsingTree(tree, doc.id)))
             throw java.io.FileNotFoundException("Couldn't delete ${doc.name}")
+    }
+
+    /** Files and folders from this phone, with everything in them. A name that is taken there gets a number, so nothing is written over. */
+    fun uploadAll(c: Context, peer: RipplePeer, parentId: String, files: List<File>, report: (Progress) -> Unit) {
+        val total = files.sumOf { Ops.totalSize(it) }.coerceAtLeast(1); var done = 0L
+        fun put(f: File, into: String, name: String) {
+            if (Ops.cancel) throw Cancelled()
+            if (f.isDirectory) { val id = mkdir(c, peer, into, name); f.listFiles()?.forEach { put(it, id, it.name) } }
+            else upload(c, peer, into, name, f.mime(), android.net.Uri.fromFile(f)) { n -> done += n; report(Progress(done, total, f.name)) }
+        }
+        val taken = children(c, peer, parentId, hidden = true).map { it.name }.toMutableSet()
+        for (f in files) put(f, parentId, freeName(f.name, f.isDirectory, taken).also { taken += it })
+    }
+
+    fun freeName(name: String, dir: Boolean, taken: Set<String>): String {
+        if (name !in taken) return name
+        val dot = if (dir) -1 else name.lastIndexOf('.'); val stem = if (dot > 0) name.substring(0, dot) else name; val ext = if (dot > 0) name.substring(dot) else ""
+        return generateSequence(2) { it + 1 }.map { "$stem ($it)$ext" }.first { it !in taken }
+    }
+
+    /** Files and folders to this phone, with everything in them. */
+    fun downloadAll(c: Context, peer: RipplePeer, docs: List<RippleDoc>, dest: File, report: (Progress) -> Unit) {
+        var total = docs.sumOf { it.size }; var done = 0L
+        fun get(d: RippleDoc, into: File) {
+            if (Ops.cancel) throw Cancelled()
+            if (!d.isDir) { download(c, peer, d, into) { n -> done += n; report(Progress(done, total.coerceAtLeast(done).coerceAtLeast(1), d.name)) }; return }
+            val kids = children(c, peer, d.id, hidden = true); total += kids.sumOf { it.size }
+            val made = Ops.uniqueName(into, d.name); if (!made.mkdirs()) throw java.io.IOException("Couldn't make the folder ${d.name}")
+            kids.forEach { get(it, made) }
+        }
+        docs.forEach { get(it, dest) }
     }
 
     /** Copies a phone file into the remote folder. Streams both ways; nothing is kept locally. */
@@ -696,9 +751,17 @@ private fun NetBrowser(server: NetServer, onClose: () -> Unit) {
 /* Live view of a paired computer: files stay on the PC and stream straight into viewers.
    Nothing is downloaded unless you explicitly choose "Save to phone". */
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
     val context = LocalContext.current
+    val prefs = remember { context.prefs("wayfinder") }
+    // The same choices as for folders on this phone.
+    var sort by remember { mutableStateOf(runCatching { SortBy.valueOf(prefs.getString("sort", "Date")!!) }.getOrDefault(SortBy.Date)) }
+    var desc by remember { mutableStateOf(prefs.getBoolean("desc", true)) }
+    var grid by remember { mutableStateOf(prefs.getBoolean("grid", false)) }
+    var hidden by remember { mutableStateOf(prefs.getBoolean("hidden", false)) }
+    var props by remember { mutableStateOf<List<RippleDoc>?>(null) }
     val p = wonderPalette()
     var stack by androidx.compose.runtime.saveable.rememberSaveable(computer.docId) { mutableStateOf(listOf(computer.docId)) }
     val cur = stack.last()
@@ -722,10 +785,10 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
     val toastRef = remember { mutableStateOf<(String) -> Unit>({}) }
     val scope = rememberCoroutineScope()
     val peer = remember(computer) { computer.peer() }
-    LaunchedEffect(cur, tick) {
+    LaunchedEffect(cur, tick, hidden) {
         error = null
         if (cur != shownFor) docs = null
-        withContext(Dispatchers.IO) { runCatching { RippleDocs.children(context, peer, cur) } }
+        withContext(Dispatchers.IO) { runCatching { RippleDocs.children(context, peer, cur, hidden) } }
             .onSuccess { docs = it; shownFor = cur }
             .onFailure {
                 if (docs == null || cur != shownFor) {
@@ -745,9 +808,10 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
     fun runOp(label: String, work: ((Progress) -> Unit) -> Unit) { Jobs.enqueue(context, label) { job -> work { pr -> job.report(pr) } }; selected = emptySet() }
     fun docMime(d: RippleDoc) = d.mime.ifBlank { android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(d.name.substringAfterLast('.', "").lowercase()) ?: "" }
     fun isMedia(d: RippleDoc) = !d.isDir && docMime(d).let { it.startsWith("image/") || it.startsWith("video/") }
+    val listed = remember(docs, sort, desc) { docs?.let { arrange(it, sort, desc, prefs.getBoolean("foldersFirst", true)) } }
     /** Opens a photo or video with the rest of this computer folder to swipe through in Memories; Back returns to this folder. */
     fun openFolder(e: RippleDoc): Boolean = runCatching {
-        val sibs = (if (inResults) hits else docs ?: return false).filter { isMedia(it) }
+        val sibs = (if (inResults) hits else listed ?: return false).filter { isMedia(it) }
         val at = sibs.indexOfFirst { it.id == e.id }
         if (sibs.size < 2 || at < 0) return false
         val uris = sibs.map { d -> when (val pr = peer) {
@@ -799,6 +863,16 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
             scope.launch { openFile(context, f) { toastRef.value(it) } }
         }
     }
+    fun tap(e: RippleDoc) {
+        if (selected.isNotEmpty()) selected = if (e.id in selected) selected - e.id else selected + e.id
+        else if (e.isDir) { stack = stack + e.id; selected = emptySet() }
+        else if (isMedia(e) && openFolder(e)) Unit
+        else if (openText(e)) Unit
+        else if (peer is RipplePeer.Grant && RippleShare.view(context, peer.tree, e.id, e.mime.ifBlank { "*/*" }, e.name)) Unit
+        // Big files go straight to the viewer and are read as it plays; only small ones are copied first.
+        else if (peer is RipplePeer.Link && e.size > 6L * 1024 * 1024 && viewLive(e)) Unit
+        else openCopy(e)
+    }
     JobListener { j ->
         tick++
         // Failures always speak up with the real reason: the old code stayed silent on "Opening…" jobs.
@@ -806,7 +880,21 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
         else if (j.state == "failed") toastRef.value(j.error ?: "${j.label} didn't finish")
         else if (!j.label.startsWith("Opening")) toastRef.value(when (j.state) { "done" -> "${j.label} done"; "cancelled" -> "${j.label} cancelled"; else -> j.error ?: "${j.label} didn't finish" })
     }
-    val selection = (if (inResults) hits else docs.orEmpty()).filter { it.id in selected }
+    val selection = (if (inResults) hits else listed.orEmpty()).filter { it.id in selected }
+    val link = peer as? RipplePeer.Link
+    fun pathOf(d: RippleDoc) = d.id.substringAfter('|')
+    val here = cur.substringAfter('|')
+    fun onComputer(label: String, kind: String, what: List<RippleDoc>, to: String?) { Ops.cancel = false; runOp(label) { rep -> RippleLink.job(context, link!!.fp, kind, what.map { pathOf(it) }, to, rep) } }
+    fun saveToPhone(what: List<RippleDoc>) = runOp("Save") { rep -> Ops.cancel = false; RippleDocs.downloadAll(context, peer, what, android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), rep) }
+    fun shareThem(what: List<RippleDoc>) {
+        if (what.any { it.isDir }) { toastRef.value("Pick files to share, not folders"); return }
+        runOp("Getting ${if (what.size == 1) what[0].name else "${what.size} files"} to share") { rep ->
+            Ops.cancel = false
+            val d = File(context.cacheDir, "ripple-share").apply { deleteRecursively(); mkdirs() }
+            RippleDocs.downloadAll(context, peer, what, d, rep)
+            scope.launch { shareFiles(context, d.listFiles()!!.sortedBy { it.name }) { toastRef.value(it) } }
+        }
+    }
     val upload = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         runOp("Upload") { rep ->
@@ -834,24 +922,34 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
         subtitle = "${computer.name} · stays on your computer", onBack = { if (selected.isNotEmpty()) selected = emptySet() else if (searching && stack.size <= searchedIn) { searching = false; query = "" } else if (stack.size > 1) stack = stack.dropLast(1) else onClose() },
         actions = {
             if (selected.isNotEmpty()) {
-                ToolbarButton(WonderIcons.Download, "Save to phone", {
-                    val sel = selection.filter { !it.isDir }
-                    if (sel.isEmpty()) toastRef.value("Pick files to save, not folders")
-                    else { val dst = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS); runOp("Save") { rep ->
-                        val total = sel.sumOf { it.size.coerceAtLeast(1) }; var done = 0L; Ops.cancel = false
-                        sel.forEach { d -> RippleDocs.download(context, peer, d, dst) { n -> done += n; rep(Progress(done, total, d.name)) } } } }
-                })
+                if (link != null) {
+                    ToolbarButton(WonderIcons.ContentCopy, "Copy", { carry(RippleClip(computer, link, selection, false)); selected = emptySet(); toastRef.value("Go to a folder here or on this phone and tap Paste") })
+                    ToolbarButton(WonderIcons.ContentCut, "Move", { carry(RippleClip(computer, link, selection, true)); selected = emptySet(); toastRef.value("Go to a folder here or on this phone and tap Paste") })
+                } else ToolbarButton(WonderIcons.Download, "Save to phone", { saveToPhone(selection) })
                 ToolbarButton(WonderIcons.Delete, "Delete", { dialog = "delete" })
+                ToolbarButton(WonderIcons.Share, "Share", { shareThem(selection) })
             } else {
                 ToolbarButton(WonderIcons.Search, "Search this folder", { if (searching) { searching = false; query = "" } else { searching = true; searchedIn = stack.size } })
                 ToolbarButton(WonderIcons.UploadFile, "Send files here", { upload.launch(arrayOf("*/*")) })
                 ToolbarButton(WonderIcons.CreateNewFolder, "New folder", { dialog = "mkdir" })
-                ToolbarButton(WonderIcons.Refresh, "Refresh", { tick++; docs = null })
+                ToolbarButton(if (grid) WonderIcons.ViewList else WonderIcons.GridView, if (grid) "List view" else "Grid view", { grid = !grid; prefs.edit().putBoolean("grid", grid).apply() })
+                ToolbarButton(WonderIcons.Close, "Close ${computer.name}", onClose)
             }
         },
-        menu = listOfNotNull(
-            if (selected.size == 1) WonderMenuItem("Rename", WonderIcons.DriveFileRenameOutline) { dialog = "rename" } else null,
-            if (selection.size == 1 && !selection[0].isDir) WonderMenuItem("Edit, save or copy path", WonderIcons.Edit) { menuDoc = selection[0] } else null,
+        menu = if (selected.isNotEmpty()) listOfNotNull(
+            if (selection.size == 1) WonderMenuItem("Rename", WonderIcons.DriveFileRenameOutline) { dialog = "rename" } else null,
+            WonderMenuItem("Save to phone", WonderIcons.Download) { saveToPhone(selection) },
+            WonderMenuItem(if (selection.size == 1) "Copy path" else "Copy paths", WonderIcons.ContentCopy) { context.copyText("Path", selection.joinToString("\n") { pathOf(it) }); selected = emptySet(); toastRef.value("Copied") },
+            if (link != null) WonderMenuItem("Compress to ZIP", WonderIcons.FolderZip) { dialog = "zip" } else null,
+            if (link != null && selection.isNotEmpty() && selection.all { !it.isDir && kindOf(it.name) == Kind.Archive }) WonderMenuItem("Extract here", WonderIcons.Unarchive) { onComputer("Extract", "unzip", selection, here) } else null,
+            WonderMenuItem("Select all", WonderIcons.SelectAll) { selected = (if (inResults) hits else listed.orEmpty()).map { it.id }.toSet() },
+            if (selection.size == 1 && !selection[0].isDir) WonderMenuItem("Open or edit", WonderIcons.Edit) { menuDoc = selection[0] } else null,
+            WonderMenuItem("Properties", WonderIcons.Info) { props = selection },
+        ) else listOf(
+            WonderMenuItem("Sort by…", WonderIcons.Sort) { dialog = "sort" },
+            WonderMenuItem("Select all", WonderIcons.SelectAll) { selected = (if (inResults) hits else listed.orEmpty()).map { it.id }.toSet() },
+            WonderMenuItem(if (hidden) "Hide hidden files" else "Show hidden files", WonderIcons.Visibility) { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply() },
+            WonderMenuItem("Refresh", WonderIcons.Refresh) { tick++; docs = null },
             WonderMenuItem("Open in Ripple app", WonderIcons.DeveloperBoard) { RippleShare.open(context, computer.fp) },
         )) {
         toastRef.value = LocalToast.current
@@ -862,37 +960,46 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
             SearchField(query, { query = it }, "Search ${cur.substringAfterLast('/').ifBlank { computer.name }} and its folders", Modifier.padding(16.dp, 8.dp).focusRequester(focus))
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val current = if (inResults) hits else docs; val err = if (inResults) searchError else error
+            val current = if (inResults) hits else listed; val err = if (inResults) searchError else error
             when {
                 inResults && hits.isEmpty() && err == null -> if (looking) LoadingPane("Searching ${computer.name}", detail = "Looking for “${query.trim()}” in this folder and everything in it") else EmptyState("Nothing found", "No file or folder in here has “${query.trim()}” in its name. Hidden files aren't searched.", icon = WonderIcons.Search)
                 err != null && current.isNullOrEmpty() -> EmptyState("Couldn't reach ${computer.name}", err, icon = WonderIcons.Error, action = { WButton("Try again", { tick++; docs = null }, icon = WonderIcons.Refresh) })
                 current == null -> LoadingPane("Reaching your computer", detail = "Asking it for this folder over Ripple")
                 current.isEmpty() -> EmptyState("This folder is empty", "Send files here with the upload button. They land on ${computer.name}.", icon = WonderIcons.FolderOpen)
+                grid && !inResults -> androidx.compose.foundation.lazy.grid.LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Adaptive(prefs.getInt("tileSize", 104).dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 96.dp)) {
+                    items(current.size, key = { current[it].id }) { i -> val e = current[i]; val sel = e.id in selected
+                        Column(Modifier.padding(4.dp).clip(RoundedCornerShape(10.dp)).background(if (sel) p.selection.copy(alpha = .2f) else Color.Transparent)
+                            .combinedClickable(onClick = { tap(e) }, onLongClick = { selected = selected + e.id }).padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            RippleIcon(e, peer, 72.dp)
+                            Text(e.name, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        }
+                    }
+                }
                 else -> LazyColumn(Modifier.fillMaxSize(), state = rememberTabTopList(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp)) {
                     item(key = "on-computer") { OnComputerBadge(Modifier.padding(bottom = 8.dp), "On ${computer.name}, not on this phone") }
                     if (inResults) item(key = "found") { Text("${current.size} found" + (if (looking) ", still looking" else if (moreHits) ". There may be more: add another word" else ""), Modifier.padding(6.dp, 0.dp, 6.dp, 8.dp), style = MaterialTheme.typography.bodySmall, color = p.secondaryText) }
                     itemsIndexed(current, key = { _, e -> e.id }) { i, e ->
                         val sel = e.id in selected
-                        val kind = if (e.isDir) Kind.Folder else kindOf(e.name)
-                        val (icon, tint) = kindIcon(kind)
                         ListRow(e.name, Modifier.panelItem(i, current.size), subtitle = (if (inResults) e.id.substringAfter('|').substringBeforeLast('/').removePrefix(cur.substringAfter('|')).trim('/').ifBlank { "This folder" } + " · " else "") + (if (e.isDir) "Folder" else formatBytes(e.size)) + " · " + dev.wonderdesk.shared.relativeTime(e.modified),
-                            leading = { if (peer is RipplePeer.Link && isMedia(e) && e.size < 60L * 1024 * 1024) RemoteThumb(RippleLink.viewUri((peer as RipplePeer.Link).fp, e.id.substringAfter('|'), e.name, "${e.size}-${e.modified}"), docMime(e).startsWith("video/"), e.size, 40.dp) { IconTile(icon, tint, 40.dp) } else IconTile(icon, tint, 40.dp) }, selected = sel,
+                            leading = { RippleIcon(e, peer, 40.dp) }, selected = sel,
                             trailing = if (selected.isNotEmpty()) ({ Checkbox(sel, { on -> selected = if (on) selected + e.id else selected - e.id }) }) else null,
                             onLongClick = { selected = selected + e.id },
-                            onClick = {
-                                if (selected.isNotEmpty()) selected = if (sel) selected - e.id else selected + e.id
-                                else if (e.isDir) { stack = stack + e.id; selected = emptySet() }
-                                else if (isMedia(e) && openFolder(e)) Unit
-                                else if (openText(e)) Unit
-                                else if (peer is RipplePeer.Grant && RippleShare.view(context, peer.tree, e.id, e.mime.ifBlank { "*/*" }, e.name)) Unit
-                                // Big files go straight to the viewer and are read as it plays; only small ones are copied first.
-                                else if (peer is RipplePeer.Link && e.size > 6L * 1024 * 1024 && viewLive(e)) Unit
-                                else openCopy(e)
-                            })
+                            onClick = { tap(e) })
                     }
                 }
             }
-            JobsStrip(Modifier.align(Alignment.BottomCenter))
+            val fromPhone = clip; val carried = rippleClip?.takeIf { it.computer.fp == computer.fp }
+            val waiting = selected.isEmpty() && !inResults && link != null && (fromPhone != null || carried != null)
+            JobsStrip(Modifier.align(Alignment.BottomCenter).padding(bottom = if (waiting) 76.dp else 0.dp))
+            if (waiting) PasteBar(Modifier.align(Alignment.BottomCenter), fromPhone?.files?.size ?: carried!!.docs.size, fromPhone?.move ?: carried!!.move, if (fromPhone != null) "from this phone" else "", { clip = null; rippleClip = null }) {
+                clip = null; rippleClip = null
+                if (fromPhone != null) runOp(if (fromPhone.move) "Move" else "Copy") { rep ->
+                    Ops.cancel = false
+                    RippleDocs.uploadAll(context, peer, cur, fromPhone.files, rep)
+                    // To the recycle bin, not gone: it can still be fetched back if something is wrong with the copy.
+                    if (fromPhone.move) Ops.trash(fromPhone.files)
+                } else onComputer(if (carried!!.move) "Move" else "Copy", if (carried.move) "mv" else "cp", carried.docs, here)
+            }
         }
         }
     }
@@ -911,9 +1018,30 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
         "rename" -> selection.firstOrNull()?.let { e -> InputDialog("Rename", "New name", initial = e.name, confirm = "Rename", onDismiss = { dialog = null }) { n ->
             runOp("Rename") { RippleDocs.rename(context, peer, e.id, n) }; tick++
         } }
-        "delete" -> ConfirmDialog("Delete ${selection.size} item${if (selection.size == 1) "" else "s"} from ${computer.name}?", "Files stay on the computer have no recycle bin, so this can't be undone.", "Delete",
-            onConfirm = { val src = selection; runOp("Delete") { src.forEach { RippleDocs.delete(context, peer, it) } }; tick++ }, onDismiss = { dialog = null }, danger = true)
+        "delete" -> ConfirmDialog("Delete ${selection.size} item${if (selection.size == 1) "" else "s"} from ${computer.name}?", (if (selection.any { it.isDir }) "Folders go with everything in them. " else "") + "There is no recycle bin for this on the computer, so it can't be undone.", "Delete",
+            onConfirm = { val src = selection; runOp("Delete") { src.forEach { RippleDocs.delete(context, peer, it) } } }, onDismiss = { dialog = null }, danger = true)
     }
+    if (dialog == "zip" && selection.isNotEmpty()) InputDialog("Compress to ZIP", "Archive name", initial = (if (selection.size == 1) selection[0].name.let { n -> if (selection[0].isDir) n else n.substringBeforeLast('.').ifEmpty { n } } else here.trimEnd('/').substringAfterLast('/').ifBlank { "Archive" }) + ".zip", confirm = "Compress", onDismiss = { dialog = null }) { n ->
+        dialog = null
+        val name = n.replace('/', '-').let { if (it.endsWith(".zip", true)) it else "$it.zip" }
+        onComputer("Compress", "zip", selection, here.trimEnd('/') + "/" + name)
+    }
+    if (dialog == "sort") WonderDialog(onDismissRequest = { dialog = null }, title = { Text("Sort by") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Segmented(SortBy.entries.map { it.label }, sort.ordinal) { sort = SortBy.entries[it]; prefs.edit().putString("sort", sort.name).apply() }
+            Segmented(listOf("Ascending", "Descending"), if (desc) 1 else 0) { desc = it == 1; prefs.edit().putBoolean("desc", desc).apply() }
+        }
+    }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Done") } })
+    props?.let { list -> WonderDialog(onDismissRequest = { props = null }, title = { Text(if (list.size == 1) list[0].name else "${list.size} items") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val line: @Composable (String, String) -> Unit = { k, v -> Row { Text(k, Modifier.width(96.dp), color = p.secondaryText); Text(v) } }
+            val folders = list.count { it.isDir }
+            if (folders < list.size) line("Size", formatBytes(list.sumOf { if (it.isDir) 0L else it.size }) + if (folders > 0) " in files" else "")
+            if (folders > 0 && list.size > 1) line("Contains", "$folders folder${if (folders == 1) "" else "s"} and ${list.size - folders} file${if (list.size - folders == 1) "" else "s"}")
+            line("Location", pathOf(list[0]).substringBeforeLast('/').ifBlank { "/" }); line("On", computer.name)
+            if (list.size == 1) { line("Type", if (list[0].isDir) "Folder" else docMime(list[0]).ifBlank { "File" }); line("Modified", android.text.format.DateUtils.formatDateTime(context, list[0].modified, android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_TIME or android.text.format.DateUtils.FORMAT_SHOW_YEAR)) }
+        }
+    }, confirmButton = { TextButton(onClick = { props = null }) { Text("Done") } }) }
     openError?.let { msg -> WonderDialog(onDismissRequest = { openError = null }, title = { Text("Couldn't open that file") }, text = {
         Column {
             Text(msg, style = MaterialTheme.typography.bodyMedium)
@@ -946,6 +1074,49 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
             }
         }, confirmButton = { TextButton(onClick = { menuDoc = null }) { Text("Close") } })
     }
+}
+
+/** What was chosen on a computer to copy or move, until it is pasted there or on this phone. */
+class RippleClip(val computer: RippleComputer, val peer: RipplePeer.Link, val docs: List<RippleDoc>, val move: Boolean)
+var rippleClip by mutableStateOf<RippleClip?>(null)
+private fun carry(c: RippleClip) { clip = null; rippleClip = c }
+
+/** Brings what was chosen on a computer into a folder on this phone. When moving, the computer's copy goes only after all of it has arrived. */
+fun pasteFromComputer(c: Context, clip: RippleClip, dest: File, report: (Progress) -> Unit) {
+    Ops.cancel = false
+    RippleDocs.downloadAll(c, clip.peer, clip.docs, dest, report)
+    if (clip.move) RippleLink.job(c, clip.peer.fp, "rm", clip.docs.map { it.id.substringAfter('|') }, null) {}
+}
+
+@Composable
+fun PasteBar(modifier: Modifier, count: Int, move: Boolean, from: String, onCancel: () -> Unit, onPaste: () -> Unit) {
+    val p = wonderPalette()
+    Row(modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.panel).border(1.dp, p.panelBorder, RoundedCornerShape(14.dp)).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$count item${if (count == 1) "" else "s"} to ${if (move) "move" else "copy"}" + if (from.isNotEmpty()) " $from" else "", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+        WButton("Cancel", onCancel, kind = ButtonKind.Plain)
+        WButton("Paste here", onPaste, kind = ButtonKind.Primary)
+    }
+}
+
+fun arrange(list: List<RippleDoc>, by: SortBy, desc: Boolean, foldersFirst: Boolean): List<RippleDoc> {
+    val names = compareBy(String.CASE_INSENSITIVE_ORDER) { d: RippleDoc -> d.name }
+    val order: Comparator<RippleDoc> = when (by) {
+        SortBy.Name -> names
+        SortBy.Date -> compareBy { it.modified }
+        SortBy.Size -> compareBy { it.size }
+        SortBy.Type -> compareBy { it.name.substringAfterLast('.', "").lowercase() }
+    }
+    val way = (if (desc) order.reversed() else order).then(names)
+    return list.sortedWith(if (foldersFirst) compareByDescending<RippleDoc> { it.isDir }.then(way) else way)
+}
+
+@Composable
+private fun RippleIcon(e: RippleDoc, peer: RipplePeer, size: androidx.compose.ui.unit.Dp) {
+    val (icon, tint) = kindIcon(if (e.isDir) Kind.Folder else kindOf(e.name))
+    val mime = e.mime.ifBlank { android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(e.name.substringAfterLast('.', "").lowercase()) ?: "" }
+    val video = mime.startsWith("video/")
+    if (peer is RipplePeer.Link && !e.isDir && (video || mime.startsWith("image/")) && e.size < 60L * 1024 * 1024) RemoteThumb(RippleLink.viewUri(peer.fp, e.id.substringAfter('|'), e.name, "${e.size}-${e.modified}"), video, e.size, size) { IconTile(icon, tint, size) }
+    else IconTile(icon, tint, size)
 }
 
 fun folderLabel(path: String): String = when {

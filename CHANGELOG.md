@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Stop file-job services when their queue is empty, including starts delivered after a fast job finishes.
-- Handle Android's background file-work timeout immediately, cancel the remaining queue, and release the wake lock.
-- A failed UI listener no longer strands the queue, and cancelling a waiting job does not cancel the current copy.
-- Lock the Safe folder when leaving its tab or backgrounding it, and after an add-only move finishes or fails.
+- **Privacy fix: a locked Safe folder could still show what is in it** (reported 1 January). If you left Wayfinder with a photo or video from the Safe folder open, it locked, but the next time the open viewer was still there: every name could be read and swiped through, and only the pictures were black. Locking now takes away everything that was being looked at, and nothing from the Safe folder is drawn while it is locked. After five minutes without use even the list can't be read any more, not just the files
+- **The Safe folder locks when you leave it**: another tab, another app or the screen going off, and after files were moved into it
+- The password box is ready to type in when it opens
+- **A folder on your computer works like any other folder** (reported 29 December): copy, move, rename, delete, ZIP and unpack, sort, pictures or list, hidden files, select several, share and properties, also between the computer and the phone
+- **Fixed: a crash in the background** after long or many file jobs. Wayfinder now ends its background work when Android's time limit is reached and says so, and no longer keeps the phone awake with nothing to do
+- A problem on one screen no longer stops the files that are still waiting to be copied, and cancelling a waiting job leaves the running one alone
 
 ## v0.11.0
 

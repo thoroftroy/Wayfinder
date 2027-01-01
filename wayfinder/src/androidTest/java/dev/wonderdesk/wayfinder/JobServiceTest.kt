@@ -19,6 +19,8 @@ class JobServiceTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private fun main(block: () -> Unit) = instrumentation.runOnMainSync(block)
+    /** Everything posted so far has run. Not waitForIdleSync: the moving background never lets the screen be idle, and that hung. */
+    private fun settle() { repeat(3) { main { }; SystemClock.sleep(150) } }
     private fun await(message: String, condition: () -> Boolean) {
         val end = SystemClock.elapsedRealtime() + 15_000
         while (SystemClock.elapsedRealtime() < end) {
@@ -35,18 +37,18 @@ class JobServiceTest {
 
     @Before fun openApp() {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        instrumentation.waitForIdleSync()
+        settle()
         await("Previous file work did not finish") { Jobs.active.isEmpty() }
         main { Jobs.clearFinished() }
     }
 
     @Test fun lateStartAfterQueueDrainsDoesNotLeaveAnIdleService() {
         main { context.startService(Intent(context, JobService::class.java)) }
-        instrumentation.waitForIdleSync()
+        settle()
         await("An empty queue left JobService running") { !serviceRunning() }
         // A stale notification action must also stop instead of acquiring a wake lock forever.
         main { context.startService(Intent(context, JobService::class.java).setAction("cancel")) }
-        instrumentation.waitForIdleSync()
+        settle()
         await("An idle Cancel action left JobService running") { !serviceRunning() }
     }
 

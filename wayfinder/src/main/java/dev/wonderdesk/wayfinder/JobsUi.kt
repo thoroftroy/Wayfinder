@@ -19,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -111,13 +112,16 @@ fun SafePasswordDialog(onDismiss: () -> Unit, onOpen: () -> Unit) {
             }.onFailure { error = it.message }
         }
     }
+    // Ready to type in: the keyboard comes up with the window.
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(250); runCatching { focus.requestFocus() } }
     LaunchedEffect(autoGo) { if (autoGo) { autoGo = false; go() } }
     WonderDialog(onDismissRequest = onDismiss, title = { Text(if (setUp) "Unlock Safe folder" else "Set a Safe folder password") }, text = {
         NoAutofill()
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(if (setUp) "Enter the Safe folder's own password." else "This password protects only the Safe folder. It's separate from your screen lock and fingerprint, and it can't be recovered, so keep it somewhere safe.",
                 style = MaterialTheme.typography.bodyMedium)
-            Field(pw, { pw = it; error = null }, "Password", visual = PasswordVisualTransformation(), keyboard = KeyboardType.Password, onDone = { if (setUp) go() })
+            Field(pw, { pw = it; error = null }, "Password", Modifier.fillMaxWidth().focusRequester(focus), visual = PasswordVisualTransformation(), keyboard = KeyboardType.Password, onDone = { if (setUp) go() })
             if (!setUp) {
                 Field(pw2, { pw2 = it; error = null }, "Confirm password", visual = PasswordVisualTransformation(), keyboard = KeyboardType.Password)
                 Field(hint, { hint = it }, "Hint (optional)", supporting = "Shown on the unlock screen")
@@ -184,7 +188,7 @@ fun SafeScreen(onTab: (String) -> Unit) {
     val toastRef = remember { mutableStateOf<(String) -> Unit>({}) }
     val acts = remember { SafeActs(context, scope, { toastRef.value(it) }, { tick++ }) }
     val resumed = rememberIsResumed()
-    LaunchedEffect(resumed) { if (!resumed) Safe.wipeTemp(context) else if (!Safe.unlocked) { unlocked = false; items = null } }
+    LaunchedEffect(resumed) { if (!resumed) Safe.wipeTemp(context) else if (!Safe.unlocked) { unlocked = false; items = null; asking = true } }
     // Locked or unlocked from the notification or the floating button: this screen follows at once.
     val changes = SafeWatch.changes
     LaunchedEffect(changes) { val now = Safe.unlocked; if (now != unlocked) { unlocked = now; if (now) asking = false else { items = null; picked = emptySet(); menuFor = null; if (Preview.current?.private == true) Preview.current = null } }; if (now) tick++ }
@@ -222,7 +226,8 @@ fun SafeScreen(onTab: (String) -> Unit) {
             // Read once: the list can be cleared (when the Safe folder locks) while this screen is drawing.
             val current = items
             when {
-                !unlocked -> EmptyState(if (Safe.isSetUp(context)) "Safe folder is locked" else "Your private, encrypted folder",
+                // Asked of the Safe folder itself too: this screen can be a moment behind.
+                !unlocked || !Safe.unlocked -> EmptyState(if (Safe.isSetUp(context)) "Safe folder is locked" else "Your private, encrypted folder",
                     if (Safe.isSetUp(context)) "Enter the Safe folder password to see what's inside." else "Files you move here are encrypted with their own password and hidden from every other app. Choose a password to start.",
                     icon = WonderIcons.Lock, action = { WButton(if (Safe.isSetUp(context)) "Unlock" else "Set a password", { asking = true }, icon = WonderIcons.LockOpen, kind = ButtonKind.Primary) })
                 current == null -> LoadingPane("Opening your Safe folder", detail = "Reading the list of files inside")

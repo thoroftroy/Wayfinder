@@ -35,6 +35,27 @@ class SafeAddTest {
         assertEquals("A complete private fixture.\n", bytes.decodeToString())
     }
 
+    /** What was open in the viewer kept its list of names after locking, and came back with black pictures (1 January report). */
+    @Test fun lockingTakesAwayWhatWasBeingLookedAt() = fixture { context, root ->
+        Preview.showPrivate(listOf(File(root, "secret name.mp4")), 0) {}
+        assertTrue(Preview.current != null)
+        Safe.lock(context)
+        assertNull(Preview.current)
+        Preview.show(listOf(File(root, "ordinary.txt")), 0)
+        Safe.lock(context)
+        assertTrue("an ordinary file stays open", Preview.current != null)
+        Preview.current = null
+    }
+
+    /** Five minutes unused is locked, even before anything has noticed: no list, and using it can't bring it back. */
+    @Test fun anExpiredFolderCannotBeRead() = fixture { context, _ ->
+        Safe.lastUse = System.currentTimeMillis() - 6 * 60_000
+        Safe.touch()
+        assertFalse(Safe.unlocked)
+        assertTrue(runCatching { Safe.items(context) }.isFailure)
+        assertFalse(Safe.unlocked)
+    }
+
     @Test fun cancellationLocksAndKeepsTheOriginal() = fixture { context, root ->
         val original = File(root, "fixture.txt").apply { writeText("Keep me") }
         val job = Jobs.Job(0, "Cancelled fixture") {}.apply { cancelled = true }

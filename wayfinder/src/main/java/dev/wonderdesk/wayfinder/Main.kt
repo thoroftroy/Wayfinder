@@ -62,7 +62,7 @@ import java.io.File
 class MainActivity : WonderActivity() {
     @Composable override fun Content() = WayfinderApp()
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); incoming.value = intent }
-    companion object { val incoming = mutableStateOf<Intent?>(null) }
+    companion object { val incoming = mutableStateOf<Intent?>(null); /** Search was asked for from outside. */ val search = mutableStateOf(false) }
 }
 
 /** What Android must allow for this app to work fully; shown as a banner when off and in Settings. */
@@ -145,10 +145,15 @@ fun WayfinderApp() {
             if (f.isDirectory) path = f.path else if (f.exists()) { path = f.parent ?: path; focusName = f.name }
             tab = "browse"; category = null
         }
-        i?.getStringExtra("tab")?.let { tab = it }
+        i?.getStringExtra("tab")?.let { tab = it; if (it == "browse") category = null }
+        if (i?.getBooleanExtra("search", false) == true) { tab = "browse"; category = null; path = Storage.primary.path; MainActivity.search.value = true }
         (context as ComponentActivity).intent = Intent()
     }
-    Preview.current?.let { r -> MediaViewer(r) { Preview.current = null }; return }
+    // Nothing from the Safe folder is drawn while it is locked, not even for a moment.
+    SafeWatch.changes
+    val seen = Preview.current?.takeIf { !it.private || Safe.unlocked }
+    LaunchedEffect(seen) { if (seen == null && Preview.current?.private == true) Preview.current = null }
+    seen?.let { r -> MediaViewer(r) { Preview.current = null }; return }
     // Wide windows (landscape, tablets, foldables) get a sidebar of places, so any folder is one tap away.
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     val showSide = wide && (tab == "home" || tab == "browse" || category != null) && context.prefs("wayfinder").getBoolean("sidebar", true)
@@ -429,7 +434,7 @@ private fun ThumbImage(t: ImageBitmap, video: Boolean, size: androidx.compose.ui
     }
 }
 
-private enum class SortBy(val label: String) { Name("Name"), Date("Date"), Size("Size"), Type("Type") }
+enum class SortBy(val label: String) { Name("Name"), Date("Date"), Size("Size"), Type("Type") }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -459,6 +464,7 @@ private fun Browser(dir: File, category: String?, refresh: Int, focusName: Strin
     var tick by remember { mutableIntStateOf(0) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    if (MainActivity.search.value) SideEffect { searching = true; MainActivity.search.value = false }
     var results by remember { mutableStateOf<List<Entry>?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf<Pair<String, Progress?>?>(null) }
@@ -517,8 +523,8 @@ private fun Browser(dir: File, category: String?, refresh: Int, focusName: Strin
         onBack = if (inSelect) ({ selected = emptySet() }) else null,
         actions = {
             if (inSelect) {
-                ToolbarButton(WonderIcons.ContentCopy, "Copy", { clip = Clip(selection, false); selected = emptySet(); toastRef.value("Go to a folder and tap Paste") })
-                ToolbarButton(WonderIcons.ContentCut, "Move", { clip = Clip(selection, true); selected = emptySet(); toastRef.value("Go to a folder and tap Paste") })
+                ToolbarButton(WonderIcons.ContentCopy, "Copy", { rippleClip = null; clip = Clip(selection, false); selected = emptySet(); toastRef.value("Go to a folder and tap Paste") })
+                ToolbarButton(WonderIcons.ContentCut, "Move", { rippleClip = null; clip = Clip(selection, true); selected = emptySet(); toastRef.value("Go to a folder and tap Paste") })
                 ToolbarButton(WonderIcons.Delete, "Delete", { dialog = "delete" })
                 ToolbarButton(WonderIcons.Share, "Share", {
                     val chosen = selection.filter { it.isFile }
@@ -601,7 +607,10 @@ private fun Browser(dir: File, category: String?, refresh: Int, focusName: Strin
                         WButton("Download here", { val c = nc; netClip = null; runOp("Download") { rep -> downloadFromNet(c, dir, rep) } }, kind = ButtonKind.Primary)
                     }
                 }
-                JobsStrip(Modifier.align(Alignment.BottomCenter).padding(bottom = if (clip != null || netClip != null) 76.dp else 0.dp))
+                JobsStrip(Modifier.align(Alignment.BottomCenter).padding(bottom = if (clip != null || netClip != null || rippleClip != null) 76.dp else 0.dp))
+                rippleClip?.let { c -> if (!inSelect && category == null) PasteBar(Modifier.align(Alignment.BottomCenter), c.docs.size, c.move, "from ${c.computer.name}", { rippleClip = null }) {
+                    rippleClip = null; runOp(if (c.move) "Move" else "Copy") { rep -> pasteFromComputer(context, c, dir, rep) }
+                } }
                 clip?.let { c ->
                     if (!inSelect && category == null) Row(Modifier.align(Alignment.BottomCenter).padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.panel)
                         .border(1.dp, p.panelBorder, RoundedCornerShape(14.dp)).padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
