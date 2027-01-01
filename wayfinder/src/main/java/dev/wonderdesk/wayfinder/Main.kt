@@ -119,6 +119,19 @@ fun WayfinderApp() {
     }
     val startPrefs = remember { context.prefs("wayfinder") }
     var tab by rememberSaveable { mutableStateOf(if (startPrefs.getBoolean("startBrowse", false)) "browse" else "home") }
+    // Keep an in-app Safe preview in the same session, but lock when its folder
+    // is left, the app goes into the background, or the activity finishes.
+    DisposableEffect(owner, tab) {
+        val activity = context as? android.app.Activity
+        val observer = LifecycleEventObserver { _, event ->
+            if (tab == "safe" && event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) Safe.lock(context)
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            if (tab == "safe" && activity?.isChangingConfigurations != true) Safe.lock(context)
+        }
+    }
     var path by rememberSaveable { mutableStateOf(startPrefs.getString("startPath", null)?.takeIf { File(it).isDirectory } ?: Storage.primary.path) }
     var category by rememberSaveable { mutableStateOf<String?>(null) }
     var focusName by remember { mutableStateOf<String?>(null) }
@@ -524,7 +537,7 @@ private fun Browser(dir: File, category: String?, refresh: Int, focusName: Strin
             WonderMenuItem("Compress to ZIP", WonderIcons.FolderZip) { dialog = "zip" },
             WonderMenuItem("Move to Safe folder", WonderIcons.Lock) {
                 val src = selection
-                if (Safe.unlocked) Jobs.enqueue(context, "Move to Safe folder") { job -> Safe.add(context, src, job) }.also { selected = emptySet() }
+                if (Safe.unlocked) Safe.enqueueAdd(context, src).also { selected = emptySet() }
                 else safeAsk = src
             },
             if (selection.size == 1 && selection[0].extension.equals("zip", true)) WonderMenuItem("Extract here", WonderIcons.Unarchive) {
@@ -624,7 +637,7 @@ private fun Browser(dir: File, category: String?, refresh: Int, focusName: Strin
             }
         }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("Done") } })
     }
-    safeAsk?.let { src -> SafePasswordDialog(onDismiss = { safeAsk = null }) { safeAsk = null; Jobs.enqueue(context, "Move to Safe folder") { job -> Safe.add(context, src, job) }; selected = emptySet() } }
+    safeAsk?.let { src -> SafePasswordDialog(onDismiss = { safeAsk = null }) { safeAsk = null; Safe.enqueueAdd(context, src); selected = emptySet() } }
     props?.let { list -> PropertiesDialog(list) { props = null } }
 }
 

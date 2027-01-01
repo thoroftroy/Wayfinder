@@ -29,5 +29,16 @@ dependencies {
 }
 
 android {
+    // The installable debug APK is R8-optimized. Instrumentation needs the
+    // unstripped Kotlin/Compose APIs that AndroidX Test calls across APKs.
+    buildTypes {
+        create("regression") {
+            initWith(getByName("debug"))
+            isDebuggable = true
+            isMinifyEnabled = false
+            matchingFallbacks += "debug"
+        }
+    }
+    testBuildType = "regression"
     packaging { resources { excludes += setOf("META-INF/versions/**", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "META-INF/BCKEY.DSA", "META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/DEPENDENCIES", "META-INF/INDEX.LIST") } }
 }

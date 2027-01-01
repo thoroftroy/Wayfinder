@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -32,6 +34,12 @@ object Jobs {
         var state by mutableStateOf("waiting")   // waiting | running | done | failed | cancelled
         var error by mutableStateOf<String?>(null)
         var startedAt = 0L
+        internal var onFinished: (() -> Unit)? = null
+        internal fun finish() {
+            val callback = onFinished
+            onFinished = null
+            callback?.let { runCatching(it) }
+        }
         @Volatile var cancelled = false
         fun report(p: Progress) { progress = p; Ops.cancel = cancelled; if (cancelled) throw Cancelled() }
         fun check() { if (cancelled) throw Cancelled() }
@@ -52,8 +60,9 @@ object Jobs {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var worker: kotlinx.coroutines.Job? = null
 
-    fun enqueue(c: Context, label: String, work: (Job) -> Unit): Job {
+    fun enqueue(c: Context, label: String, onFinished: () -> Unit = {}, work: (Job) -> Unit): Job {
         val j = Job(nextId++, label, work)
+        j.onFinished = onFinished
         all.add(j)
         all.removeAll { it.state in setOf("done", "failed", "cancelled") && all.indexOf(it) < all.size - 20 }
         // A plain start from the visible app; startForegroundService closes the app if the main thread stalls before
@@ -63,23 +72,42 @@ object Jobs {
         return j
     }
 
-    fun cancel(j: Job) { j.cancelled = true; if (j.state == "waiting") j.state = "cancelled"; Ops.cancel = true }
+    fun cancel(j: Job) {
+        j.cancelled = true
+        if (j.state == "waiting") { j.state = "cancelled"; j.finish() }
+        else if (j.state == "running") Ops.cancel = true
+    }
+    /** Android's background-time budget is shared by all data-sync jobs. Don't start the next one after it expires. */
+    fun timeout() {
+        active.forEach { j ->
+            val waiting = j.state == "waiting"
+            j.cancelled = true
+            j.error = "Android stopped background file work after its time limit. Open Wayfinder to try again."
+            j.state = "cancelled"
+            if (waiting) j.finish()
+        }
+        Ops.cancel = true
+    }
     fun clearFinished() { all.removeAll { it.state in setOf("done", "failed", "cancelled") } }
 
     private suspend fun run(c: Context) {
-        while (true) {
-            val j = all.firstOrNull { it.state == "waiting" } ?: break
-            j.state = "running"; j.startedAt = System.currentTimeMillis(); Ops.cancel = false
-            JobService.update(c)
-            val r = withContext(Dispatchers.IO) { runCatching { j.work(j) } }
-            j.state = when { r.isSuccess -> "done"; r.exceptionOrNull() is Cancelled || j.cancelled -> "cancelled"; else -> "failed" }
-            j.error = r.exceptionOrNull()?.takeIf { it !is Cancelled }?.let { it.message ?: it.javaClass.simpleName }
-            Ops.cancel = false
-            MediaScan.flush(c)   // new, moved or removed files show up in Memories and every other gallery right away
-            listeners.toList().forEach { it(j) }
-            JobService.update(c)
+        try {
+            while (true) {
+                val j = all.firstOrNull { it.state == "waiting" } ?: break
+                j.state = "running"; j.startedAt = System.currentTimeMillis(); Ops.cancel = false
+                JobService.update(c)
+                val r = withContext(Dispatchers.IO) { runCatching { j.check(); j.work(j) } }
+                j.state = when { j.cancelled || r.exceptionOrNull() is Cancelled -> "cancelled"; r.isSuccess -> "done"; else -> "failed" }
+                if (j.error == null) j.error = r.exceptionOrNull()?.takeIf { it !is Cancelled }?.let { it.message ?: it.javaClass.simpleName }
+                j.finish()
+                Ops.cancel = false
+                MediaScan.flush(c)   // new, moved or removed files show up in Memories and every other gallery right away
+                listeners.toList().forEach { listener -> runCatching { listener(j) } }
+                JobService.update(c)
+            }
+        } finally {
+            JobService.finish(c)
         }
-        JobService.finish(c)
     }
 }
 
@@ -92,36 +120,77 @@ class JobService : Service() {
 
         fun update(c: Context) = instance?.post()
         fun finish(c: Context) { instance?.let { s ->
+            if (Jobs.active.isNotEmpty()) return
             val last = Jobs.all.lastOrNull()
-            s.stopForeground(STOP_FOREGROUND_REMOVE)
+            s.stop()
             if (last != null && last.state != "cancelled") {
                 val n = Notification.Builder(s, CH).setSmallIcon(if (last.state == "done") android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error)
                     .setContentTitle(if (last.state == "done") "${last.label} finished" else "${last.label} didn't finish").setContentText(last.error ?: "Tap to open Wayfinder")
                     .setContentIntent(PendingIntent.getActivity(s, 1, Intent(s, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).setAutoCancel(true).setTimeoutAfter(10_000).build()
-                s.getSystemService(NotificationManager::class.java).notify(ID + 1, n)
+                runCatching { s.getSystemService(NotificationManager::class.java).notify(ID + 1, n) }
             }
-            s.stopSelf()
         } }
     }
 
     private var wake: PowerManager.WakeLock? = null
     private var lastPost = 0L
+    private val handler = Handler(Looper.getMainLooper())
+    private val refresh = object : Runnable {
+        override fun run() {
+            if (instance !== this@JobService) return
+            if (Jobs.active.isEmpty()) { finish(this@JobService); return }
+            post()
+            handler.postDelayed(this, 500)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate(); instance = this
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CH, "File operations", NotificationManager.IMPORTANCE_LOW))
-        wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wayfinder:jobs").apply { setReferenceCounted(false); acquire(6 * 3600_000L) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "cancel") { Jobs.all.firstOrNull { it.state == "running" }?.let { Jobs.cancel(it) }; return START_NOT_STICKY }
+        instance = this
+        if (intent?.action == "cancel") Jobs.all.firstOrNull { it.state == "running" }?.let { Jobs.cancel(it) }
+        // A fast job can finish before Android delivers this start. Never promote an empty queue.
+        if (Jobs.active.isEmpty()) { stop(); return START_NOT_STICKY }
         val n = build()
         runCatching { if (Build.VERSION.SDK_INT >= 34) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(ID, n) }
-        // Refresh the progress bar about twice a second while work runs.
-        Thread { while (instance === this && Jobs.active.isNotEmpty()) { post(); Thread.sleep(500) } }.start()
+            .onFailure { stop(); return START_NOT_STICKY }
+        if (wake?.isHeld != true) wake = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wayfinder:jobs").apply { setReferenceCounted(false); acquire(6 * 3600_000L) }
+        // One main-thread ticker, even if several starts arrive for queued jobs.
+        handler.removeCallbacks(refresh)
+        handler.post(refresh)
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Jobs.timeout()
+        // Stop immediately; a blocked file/network operation must not hold up Android's deadline.
+        stop()
+        val n = Notification.Builder(this, CH).setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("File work stopped")
+            .setContentText("Android's background time limit was reached. Open Wayfinder to try again.")
+            .setContentIntent(PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .setAutoCancel(true).build()
+        runCatching { getSystemService(NotificationManager::class.java).notify(ID + 1, n) }
+    }
+
+    private fun release() {
+        handler.removeCallbacks(refresh)
+        if (instance === this) instance = null
+        runCatching { dev.wonderdesk.shared.WonderAssist.clear(this, "wayfinder", "job") }
+        runCatching { if (wake?.isHeld == true) wake?.release() }
+        wake = null
+    }
+
+    private fun stop() {
+        release()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun build(): Notification {
@@ -156,7 +225,7 @@ class JobService : Service() {
             listOf("Cancel" to cancel), PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE), ongoing = true, progress = pct)
     }
 
-    override fun onDestroy() { instance = null; runCatching { dev.wonderdesk.shared.WonderAssist.clear(this, "wayfinder", "job") }; runCatching { if (wake?.isHeld == true) wake?.release() }; super.onDestroy() }
+    override fun onDestroy() { release(); super.onDestroy() }
 }
 
 

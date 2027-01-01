@@ -192,6 +192,20 @@ object Safe {
 
     private fun newId(): String = random(12).joinToString("") { "%02x".format(it) }
 
+    /** Adding files grants access only for this operation, not a browsing session afterwards. */
+    fun enqueueAdd(c: Context, files: List<File>): Jobs.Job {
+        val generation = locks
+        return Jobs.enqueue(c, "Move to Safe folder", onFinished = {
+            // A queued operation can be cancelled before its work/finally ever runs.
+            // Don't close a newer session opened after this one was already locked.
+            if (locks == generation) lock(c)
+        }) { job -> addAndLock(c, files, job) }
+    }
+
+    fun addAndLock(c: Context, files: List<File>, job: Jobs.Job) {
+        try { add(c, files, job) } finally { lock(c) }
+    }
+
     /** Encrypts [files] (and folders) into the safe, then deletes the originals. Reports byte progress. */
     fun add(c: Context, files: List<File>, job: Jobs.Job) {
         val all = files.flatMap { if (it.isDirectory) it.walkTopDown().filter { f -> f.isFile }.toList() else listOf(it) }

@@ -125,13 +125,13 @@ class SafeAddActivity : WonderActivity() {
         var stage by remember { mutableStateOf(when { !android.os.Environment.isExternalStorageManager() -> "access"; files.isEmpty() -> "none"; else -> "ask" }) }
         var job by remember { mutableStateOf<Jobs.Job?>(null) }
         fun close(ok: Boolean) { setResult(if (ok) Activity.RESULT_OK else Activity.RESULT_CANCELED); finish() }
-        fun start() { stage = "work"; job = Jobs.enqueue(context, "Move to Safe folder") { j -> Safe.add(context, files, j); MediaScan.flush(context) } }
+        fun start() { stage = "work"; job = Safe.enqueueAdd(context, files) }
         val n = files.size; val what = if (n == 1) "“${files[0].name}”" else "$n items"
         LaunchedEffect(job?.state) { if (job?.state == "done") { android.widget.Toast.makeText(context, "Moved $what to the Safe folder", android.widget.Toast.LENGTH_SHORT).show(); close(true) } }
         Unseen(true)
         when (stage) {
             // Not ConfirmDialog: that one dismisses before it confirms, which closed this window and reported "cancelled".
-            "ask" -> WonderDialog(onDismissRequest = { close(false) }, title = { Text("Move $what to the Safe folder?") }, text = { Text("Encrypted with the Safe folder's password and removed from Memories and every other app. You find ${if (n == 1) "it" else "them"} in Wayfinder, under Safe folder.") },
+            "ask" -> WonderDialog(onDismissRequest = { close(false) }, title = { Text("Move $what to the Safe folder?") }, text = { Text("Encrypted with the Safe folder's password and removed from Memories and every other app. The Safe folder locks again when the move finishes. You find ${if (n == 1) "it" else "them"} in Wayfinder, under Safe folder.") },
                 confirmButton = { TextButton(onClick = { if (Safe.unlocked) start() else stage = "password" }) { Text("Move") } },
                 dismissButton = { TextButton(onClick = { close(false) }) { Text("Cancel") } })
             "password" -> SafePasswordDialog(onDismiss = { if (stage == "password") close(false) }) { start() }

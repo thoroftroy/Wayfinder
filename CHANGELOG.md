@@ -1,5 +1,12 @@
 # Wayfinder changelog
 
+## Unreleased
+
+- Stop file-job services when their queue is empty, including starts delivered after a fast job finishes.
+- Handle Android's background file-work timeout immediately, cancel the remaining queue, and release the wake lock.
+- A failed UI listener no longer strands the queue, and cancelling a waiting job does not cancel the current copy.
+- Lock the Safe folder when leaving its tab or backgrounding it, and after an add-only move finishes or fails.
+
 ## v0.11.0
 
 - **Things in the Safe folder have all their options** (reported 24 December), in the list and while you look at them: Edit and Studio for photos, Edit for videos, Play in Memories, Share until it locks, Rename, Details, Copy out, Move out and Delete. Editing needs Memories 0.14.0, and the result goes back into the Safe folder: next to the original or in its place
