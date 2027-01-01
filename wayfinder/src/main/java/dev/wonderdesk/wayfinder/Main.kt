@@ -36,6 +36,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -62,7 +63,7 @@ import java.io.File
 class MainActivity : WonderActivity() {
     @Composable override fun Content() = WayfinderApp()
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); incoming.value = intent }
-    companion object { val incoming = mutableStateOf<Intent?>(null); /** Search was asked for from outside. */ val search = mutableStateOf(false) }
+    companion object { val incoming = mutableStateOf<Intent?>(null); /** Opened from outside: with the search field (true) or without (false). */ val search = mutableStateOf<Boolean?>(null) }
 }
 
 /** What Android must allow for this app to work fully; shown as a banner when off and in Settings. */
@@ -145,6 +146,8 @@ fun WayfinderApp() {
             if (f.isDirectory) path = f.path else if (f.exists()) { path = f.parent ?: path; focusName = f.name }
             tab = "browse"; category = null
         }
+        // Whatever was open on top (a picture, a search) makes way for what was asked for.
+        if (p != null || i?.hasExtra("tab") == true || i?.hasExtra("search") == true) { Preview.current = null; MainActivity.search.value = false }
         i?.getStringExtra("tab")?.let { tab = it; if (it == "browse") category = null }
         if (i?.getBooleanExtra("search", false) == true) { tab = "browse"; category = null; path = Storage.primary.path; MainActivity.search.value = true }
         (context as ComponentActivity).intent = Intent()
@@ -464,7 +467,9 @@ private fun Browser(dir: File, category: String?, refresh: Int, focusName: Strin
     var tick by remember { mutableIntStateOf(0) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    if (MainActivity.search.value) SideEffect { searching = true; MainActivity.search.value = false }
+    MainActivity.search.value?.let { on -> SideEffect { searching = on; if (!on) query = ""; MainActivity.search.value = null } }
+    val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(searching) { if (searching) { kotlinx.coroutines.delay(250); runCatching { searchFocus.requestFocus() } } }
     var results by remember { mutableStateOf<List<Entry>?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf<Pair<String, Progress?>?>(null) }
@@ -563,7 +568,7 @@ private fun Browser(dir: File, category: String?, refresh: Int, focusName: Strin
     ) {
         toastRef.value = LocalToast.current
         Column(Modifier.fillMaxSize()) {
-            if (searching) SearchField(query, { query = it }, if (category != null) "Search all storage" else "Search in ${dir.name.ifBlank { "storage" }} and below", Modifier.padding(16.dp, 10.dp, 16.dp, 0.dp))
+            if (searching) SearchField(query, { query = it }, if (category != null) "Search all storage" else "Search in ${if (dir.path == Storage.primary.path) "internal storage" else dir.name.ifBlank { "storage" }} and below", Modifier.focusRequester(searchFocus).padding(16.dp, 10.dp, 16.dp, 0.dp))
             if (category == null && !searching) Breadcrumbs(dir, onNavigate)
             Box(Modifier.weight(1f).graphicsLayer { translationX = slide.value * size.width * .18f; alpha = 1f - kotlin.math.abs(slide.value) * .6f }) {
                 when {
