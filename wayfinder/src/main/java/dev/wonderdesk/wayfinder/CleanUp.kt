@@ -112,7 +112,7 @@ fun FreeUpSpace(about: String, onOpen: (File) -> Unit, onClose: () -> Unit) {
         actions = { ToolbarButton(WonderIcons.Refresh, "Look again", { round++ }) }) {
         val f = found
         if (f == null) { LoadingPane(step, progress = frac, startedAt = startedAt); return@WonderApp }
-        if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+        if (confirm) WonderDialog(onDismissRequest = { confirm = false },
             title = { Text("Move ${chosen.size} file${if (chosen.size == 1) "" else "s"} to Trash?") },
             text = { Text("That frees ${formatBytes(chosenBytes)} once Trash is emptied. Until then you can put them back from Trash, and Trash empties itself after 30 days.") },
             confirmButton = { TextButton(onClick = {

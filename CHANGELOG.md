@@ -1,6 +1,6 @@
 # Wayfinder changelog
 
-## Unreleased
+## v0.12.0
 
 - **Privacy fix: a locked Safe folder could still show what is in it** (reported 1 January). If you left Wayfinder with a photo or video from the Safe folder open, it locked, but the next time the open viewer was still there: every name could be read and swiped through, and only the pictures were black. Locking now takes away everything that was being looked at, and nothing from the Safe folder is drawn while it is locked. After five minutes without use even the list can't be read any more, not just the files
 - **The Safe folder locks when you leave it**: another tab, another app or the screen going off, and after files were moved into it
@@ -8,6 +8,9 @@
 - **A folder on your computer works like any other folder** (reported 29 December): copy, move, rename, delete, ZIP and unpack, sort, pictures or list, hidden files, select several, share and properties, also between the computer and the phone
 - **Fixed: a crash in the background** after long or many file jobs. Wayfinder now ends its background work when Android's time limit is reached and says so, and no longer keeps the phone awake with nothing to do
 - A problem on one screen no longer stops the files that are still waiting to be copied, and cancelling a waiting job leaves the running one alone
+- On a computer, **Home, the Ripple folder and the whole disk are one tap away**, with the path you are in below them
+- Opening a folder from the launcher closes a search that was still open, and Search is ready to type in
+- **Every question and name box follows your look.** Many of them had stock purple buttons, and stayed light in the dark looks
 
 ## v0.11.0
 

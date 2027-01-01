@@ -3,6 +3,9 @@
 package dev.wonderdesk.wayfinder
 
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 
 import android.content.Context
 import android.content.Intent
@@ -47,11 +50,11 @@ var netClip by mutableStateOf<NetClip?>(null)
 /** A paired Ripple computer Wayfinder may browse. Access comes from a persisted system
  *  folder grant (picked once in the system picker), never from querying Ripple's provider
  *  directly. Android forbids apps from reading another app's DocumentsProvider that way. */
-data class RippleComputer(val fp: String, val name: String, val summary: String, val docId: String, val tree: String) {
+data class RippleComputer(val fp: String, val name: String, val summary: String, val docId: String, val tree: String, val home: String = "", val shared: String = "") {
     companion object {
         val Saver = androidx.compose.runtime.saveable.listSaver<RippleComputer?, String>(
-            save = { r -> if (r == null) emptyList() else listOf(r.fp, r.name, r.summary, r.docId, r.tree) },
-            restore = { l -> if (l.size == 5) RippleComputer(l[0], l[1], l[2], l[3], l[4]) else null })
+            save = { r -> if (r == null) emptyList() else listOf(r.fp, r.name, r.summary, r.docId, r.tree, r.home, r.shared) },
+            restore = { l -> if (l.size == 7) RippleComputer(l[0], l[1], l[2], l[3], l[4], l[5], l[6]) else null })
     }
 }
 
@@ -172,7 +175,7 @@ object RippleLink {
                 val home = (if (iHome >= 0) cur.getString(iHome) else null).orEmpty()
                 val shared = (if (iShared >= 0) cur.getString(iShared) else null).orEmpty()
                 out += RippleComputer(fp, (if (iName >= 0) cur.getString(iName) else null).orEmpty().ifBlank { "Computer" },
-                    (if (iSum >= 0) cur.getString(iSum) else null).orEmpty(), shared.ifBlank { home }.ifBlank { "/" }, "")
+                    (if (iSum >= 0) cur.getString(iSum) else null).orEmpty(), shared.ifBlank { home }.ifBlank { "/" }, "", home, shared)
             }
         } ?: throw java.io.FileNotFoundException("Ripple isn't reachable")
         return out
@@ -525,7 +528,7 @@ fun NetworkScreen(onTab: (String) -> Unit, onShowLocal: (File) -> Unit) {
                 var first = true
                 (auto + ripple).forEach { r ->
                     if (!first) PanelDivider() else first = false
-                    ListRow(r.name, subtitle = (r.summary.ifBlank { "Ripple" }) + " · tap to browse", icon = WonderIcons.DeveloperBoard, tint = Color(0xFF16A085), chevron = true,
+                    ListRow(r.name, subtitle = r.summary.ifBlank { "Ripple" }, icon = WonderIcons.DeveloperBoard, tint = Color(0xFF16A085), chevron = true,
                         onClick = { openRipple = r }, onLongClick = { forgetRipple = r })
                 }
                 if (auto.isEmpty() && ripple.isEmpty()) {
@@ -751,6 +754,37 @@ private fun NetBrowser(server: NetServer, onClose: () -> Unit) {
 /* Live view of a paired computer: files stay on the PC and stream straight into viewers.
    Nothing is downloaded unless you explicitly choose "Save to phone". */
 
+/** The computer's main places, and the path you are in: every part of it is one tap away. */
+@Composable
+private fun ComputerPlaces(path: String, home: String, shared: String, onGo: (String) -> Unit) {
+    val p = wonderPalette()
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (home.isNotBlank()) Chip("Home", path == home, { onGo(home) }, WonderIcons.Home)
+        if (shared.isNotBlank()) Chip("Ripple folder", path == shared, { onGo(shared) }, WonderIcons.FolderOpen)
+        Chip("Disk", path == "/", { onGo("/") }, WonderIcons.Storage)
+    }
+    val parts = remember(path, home) { computerPath(path, home) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(path) { scroll.scrollTo(scroll.maxValue) }
+    Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        parts.forEachIndexed { i, (label, full) ->
+            if (i > 0) Icon(WonderIcons.ChevronRight, null, tint = p.secondaryText, modifier = Modifier.size(18.dp))
+            val last = i == parts.lastIndex
+            Text(label, Modifier.clip(RoundedCornerShape(8.dp)).background(if (last) p.accent.copy(alpha = .14f) else Color.Transparent).clickable(enabled = !last) { onGo(full) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                color = if (last) p.accent else p.text, style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (last) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1)
+        }
+    }
+}
+
+/** The parts of a path on the computer as label and full path; your own folder there is "Home". */
+internal fun computerPath(path: String, home: String): List<Pair<String, String>> {
+    val base = home.trimEnd('/')
+    val inHome = base.isNotEmpty() && (path == base || path.startsWith("$base/"))
+    val out = mutableListOf(if (inHome) "Home" to base else "/" to "/")
+    (if (inHome) path.removePrefix(base) else path).split('/').filter { it.isNotEmpty() }.fold(if (inHome) base else "") { at, n -> "$at/$n".also { out += n to it } }
+    return out
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
@@ -932,7 +966,6 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
                 ToolbarButton(WonderIcons.Search, "Search this folder", { if (searching) { searching = false; query = "" } else { searching = true; searchedIn = stack.size } })
                 ToolbarButton(WonderIcons.UploadFile, "Send files here", { upload.launch(arrayOf("*/*")) })
                 ToolbarButton(WonderIcons.CreateNewFolder, "New folder", { dialog = "mkdir" })
-                ToolbarButton(if (grid) WonderIcons.ViewList else WonderIcons.GridView, if (grid) "List view" else "Grid view", { grid = !grid; prefs.edit().putBoolean("grid", grid).apply() })
                 ToolbarButton(WonderIcons.Close, "Close ${computer.name}", onClose)
             }
         },
@@ -946,6 +979,7 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
             if (selection.size == 1 && !selection[0].isDir) WonderMenuItem("Open or edit", WonderIcons.Edit) { menuDoc = selection[0] } else null,
             WonderMenuItem("Properties", WonderIcons.Info) { props = selection },
         ) else listOf(
+            WonderMenuItem(if (grid) "List view" else "Grid view", if (grid) WonderIcons.ViewList else WonderIcons.GridView) { grid = !grid; prefs.edit().putBoolean("grid", grid).apply() },
             WonderMenuItem("Sort by…", WonderIcons.Sort) { dialog = "sort" },
             WonderMenuItem("Select all", WonderIcons.SelectAll) { selected = (if (inResults) hits else listed.orEmpty()).map { it.id }.toSet() },
             WonderMenuItem(if (hidden) "Hide hidden files" else "Show hidden files", WonderIcons.Visibility) { hidden = !hidden; prefs.edit().putBoolean("hidden", hidden).apply() },
@@ -958,7 +992,7 @@ private fun RippleBrowser(computer: RippleComputer, onClose: () -> Unit) {
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { focus.requestFocus() } }
             SearchField(query, { query = it }, "Search ${cur.substringAfterLast('/').ifBlank { computer.name }} and its folders", Modifier.padding(16.dp, 8.dp).focusRequester(focus))
-        }
+        } else if (link != null) ComputerPlaces(here, computer.home, computer.shared) { if (it != here) { stack = stack + it; selected = emptySet() } }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val current = if (inResults) hits else listed; val err = if (inResults) searchError else error
             when {
